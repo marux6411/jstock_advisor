@@ -4,10 +4,10 @@ name: CI branch
 # 「PR がある branch への push」の全体 pytest を省く。
 #
 # - 起動は issue-** への push だけ。PR・main の push・手動は ci.yml が従来どおり担う。
-#   ci.yml の push の対象は [main] だけになった(必須チェック 8 件の出どころは ci.yml の PR の実行のまま)。
+#   ci.yml の push の対象は [main] だけになった(必須チェック 9 件の出どころは ci.yml の PR の実行のまま)。
 # - job は 1 つ(full pytest のみ)。★ job 名は required checks と別(branch-full-pytest)★。
 #   required の名前(lint / test / typecheck / secret-scan / dependency-audit / pii-scan /
-#   layer-lock-drift / pii-scan-commit-messages)をここで使わない(同名の check run を同じ SHA に
+#   layer-lock-drift / pii-scan-commit-messages / catalog-coverage)をここで使わない(同名の check run を同じ SHA に
 #   併存させない。Ruleset の評価が曖昧になる〔早期 green の恐れ〕のを避ける)。
 # - 最初に「この branch に open の PR があるか」を GitHub API で調べる(scripts/ci_branch_open_pr.py)。
 #     ある      → 重い step を省く(PR の実行が全体 pytest を行う)

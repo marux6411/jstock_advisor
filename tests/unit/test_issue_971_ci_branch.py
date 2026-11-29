@@ -5,7 +5,7 @@ USER 確定(#122 …6258191583)の項目を、workflow の構造と動作で固�
   1 新設の ci-branch.yml は 1 job(full pytest のみ)
   2 PR 作成前の branch では full pytest を実行する
   3 open PR がある branch では重複する full pytest を省略する
-  4 PR の必須チェック 8 件は維持する(ci.yml の job・名前・PR の trigger は不変)
+  4 PR の必須チェック 9 件は維持する(ci.yml の job・名前・PR の trigger は不変)
   5 GitHub API の確認に失敗したら full pytest を実行する(fail-safe)
   6 main の CI・Ruleset・strict・既存の回帰検出力を維持する(ci.yml の main の push は従来どおり)
   7 新 job 名は required checks と区別する
@@ -33,7 +33,8 @@ _BRANCH_YML = _WORKFLOWS / "ci-branch.yml"
 _CI_YML = _WORKFLOWS / "ci.yml"
 
 # Ruleset の required status checks の context 名(= ci.yml の job 名。
-# test_ci_markdown_only.py も参照)
+# test_ci_markdown_only.py も参照)。9 件(USER 決定 2026-11-29。Issue #4)。
+# ★ 手書きの写しであり、Ruleset の実値との一致は検査しない(Ruleset を変えたら手で合わせる)
 _REQUIRED = {
     "lint",
     "test",
@@ -43,6 +44,7 @@ _REQUIRED = {
     "pii-scan",
     "layer-lock-drift",
     "pii-scan-commit-messages",
+    "catalog-coverage",
 }
 
 
@@ -200,7 +202,7 @@ def test_no_other_secret_or_write_scope_is_used() -> None:
 
 def test_ci_yml_keeps_every_job_and_the_pull_request_trigger() -> None:
     config = _load(_CI_YML)
-    assert set(config["jobs"]) == _REQUIRED | {"catalog-coverage"}
+    assert set(config["jobs"]) == _REQUIRED
     triggers = _triggers(config)
     assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
     assert (
