@@ -9,7 +9,7 @@ name: Governance
 # 気付きgateも行う(Issue #663 PR-2)。こちらも意味判定はせず、
 # FAILにはしない。
 #
-# ci.ymlはrequired 8 jobの出所であり、job を足すとrequired_status_checks
+# ci.ymlはrequired 9 jobの出所であり、job を足すとrequired_status_checks
 # との対応を誤りやすいこと、また本workflowはPR本文を読むためGitHub APIに
 # 依存することから、pii-metadata-audit.yml と同じ理由でci.ymlとは別
 # workflowとして追加している(functional_domains.md 2026-09-06の変更履歴)。

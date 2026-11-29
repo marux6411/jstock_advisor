@@ -624,7 +624,7 @@ C3  どちらにも属さない module は、下の UNCATALOGED 一覧へ
 C4  「主要 source」に書かれた path は実在しなければならない
     (削除・改名した module への参照を残さない)
 
-C5  C1〜C4 は CI job `catalog-coverage` が機械的に検査する(Phase C。実装済み: Issue #481。required check ではない)。
+C5  C1〜C4 は CI job `catalog-coverage` が機械的に検査する(Phase C。実装済み: 旧#481。required check である〔USER 決定 2026-11-29。Issue #4〕)。
     検査は本書の**全文ではなく F 行 / S 行の主要 source 列**に対して行う
 ```
 
@@ -978,3 +978,4 @@ DEAD_REFERENCE   = 0
 | 2026-10-20 | F-45(CI・品質ゲート)の time_semantics registry の guard(`tests/unit/test_time_semantics_guard.py` の V8)を、★ registry の全 entry が `_KNOWN_TIME_SENSITIVE_MODULES` にも載っていること ★まで固定した(Issue #874 PR-1。案 B。tests のみ。src・config・infra・Lambda への影響なし)。従来の V8 は『known のうち registry から欠けたもの』しか見ず、known に載っていない 11 module(#373・#690・#926 の guard ほか)は entry が静かに消えても落ちなかったため、known へ 11 module を足し、『登録は 2 か所』の規則を新しいテストで落とすようにした。変異 3 通り(registry へ known に無い entry を足す / known から 1 module を消す / registry から known の module の entry を消す)をすべて検知することを確認した。 |
 | 2026-10-20 | F-41(インフラ定義・デプロイ)の release build 入力検査 E1(運用手順書 36.3 の 6)の反例を、実行できる契約テストで固定した(Issue #798 受入条件 3。HANAKO の決定 = #798 …6174932113〔案 2〕。領域の宣言 = #188 …6281840644。PRIMARY D9)。隔離 repo で `core.autocrlf=true` の作業ツリー〔index = LF・作業ツリー = CRLF・`git status` は clean〕を作り、E1 が `config/`・`src/`・`infra/layer/` のそれぞれで検出すること、`mixed` も検出すること、LF・改行なし・binary と対象外の path は検出しないこと、対象ファイルの再 checkout で空になることを固定した。E1 のコマンドと判定パターンは運用手順書から読み出して実行する〔手順書とテストの食い違いで落ちる〕。テストのみ。運用手順書・`.gitattributes`・src・config・infra は変更しない。領域の追加・分割・統合なし。Production 挙動の変更なし |
 | 2026-10-20 | S-13(設定ロードとスキーマ)の `config/models.py` で、★ `ScoreWeights`(買い候補スコアの配点 7 項目)と `BenefitUtilityCoefficients`(株主優待の利用可能性係数 6 項目〔config 版〕)に、起動時の契約の検証を追加した ★(Issue #639。#538 の調査で見つかった『検査が一切無い』穴〔#19・#20〕の対応。設計 = #639 の Phase B 設計 issuecomment-5863327143 と訂正・HANAKO 決定の反映 issuecomment-5864119018、実装着手の USER 承認の記録 issuecomment-5948369114、枠 = #188 …6282107482)。`ScoreWeights` は各配点が有限で 0 より大きく、合計が 100(誤差 1e-6)。`BenefitUtilityCoefficients` は各係数が有限で 0 以上 1.0 以下(合計の契約は無い)。現行の `config/scoring_weights.yaml`(git 上 1 revision)は契約を満たし、config の値は変更していない〔ConfigLayer の key は変わらない〕。契約を破る config は起動時に落ちる(fail-fast)。過去に永続化された配点の snapshot からの復元は、不正なら現在の配点へ fallback する既存の経路のまま。テスト 1 件の見本〔判定時点の配点 snapshot。合計 90〕を、意図を保ったまま合計 100 に直した。変異 8 通りをすべて検知。 |
+| 2026-11-29 | M.5 の C5 と `ci.yml`・`ci-branch.yml`・`governance.yml` のコメントを、`catalog-coverage` を main の必須 check に残し、`pii-scan-commit-messages` を加える USER 決定(2026-11-29。Issue #4。必須は 9 件)に合わせた。契約テスト `test_issue_971_ci_branch.py` の `_REQUIRED` も 9 件にした。job の動作・名前・対象、領域・F 行・S 行は変更していない。 |
