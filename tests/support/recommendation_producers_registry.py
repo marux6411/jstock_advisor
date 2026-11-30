@@ -43,27 +43,28 @@ PRODUCERS: dict[tuple[str, str], tuple[int, str]] = {
         "evaluate_household_concentration_and_notify",
     ): (
         1,
-        "世帯の集中度(W5)の通知用の Recommendation。渡す keyword が最も少ない側で、"
-        "ALWAYS を決める(縮める)箇所。ここが field を足す・減らすと ALWAYS が変わる",
+        "世帯の集中度の通知用の Recommendation。渡す keyword が 5 箇所で最も少なく、"
+        "ALWAYS を最も大きく狭める(狭めるのはこの箇所だけではない。BUY の行を参照)",
     ),
     ("services/buy_signal_service.py", "analyze"): (
         1,
-        "BUY 判定(W1)。keyword が多い側で ALWAYS を狭めない。factory の ALWAYS で足りる",
+        "BUY 判定。保有に関する 4 項目(owner・holding_id・"
+        "average_purchase_price_at_recommendation・shares_at_recommendation)を渡さず、"
+        "ALWAYS をその 4 項目分狭める",
     ),
     (
         "services/holding_decision_notification_builder.py",
         "build_holding_decision_recommendation",
     ): (
         1,
-        "保有判断(新方式)の通知(W4)。keyword が多い側で ALWAYS を狭めない。"
-        "factory の ALWAYS で足りる",
+        "保有判断(新方式)の通知。この箇所を除いても ALWAYS は変わらない(狭めていない)",
     ),
     ("services/profit_taking_service.py", "analyze"): (
         1,
-        "利確判定(W3)。keyword が多い側で ALWAYS を狭めない。factory の ALWAYS で足りる",
+        "利確判定。この箇所を除いても ALWAYS は変わらない(狭めていない)",
     ),
     ("services/sell_signal_service.py", "analyze"): (
         1,
-        "旧 SELL 判定(W2)。keyword が多い側で ALWAYS を狭めない。factory の ALWAYS で足りる",
+        "旧 SELL 判定。この箇所を除いても ALWAYS は変わらない(狭めていない)",
     ),
 }
