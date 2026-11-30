@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 
+from jstock_advisor.cli import ai_execution, production_write_guard
 from jstock_advisor.infrastructure.local_repository import json_store
 from tests.support.time_semantics_registry import _REGISTRY, cohort_marker_name
 
@@ -151,6 +152,22 @@ def _no_real_edinet_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     `monkeypatch.setenv` / 明示の引数で渡す(後から効くため、本fixtureの削除に影響されない)。
     """
     monkeypatch.delenv("EDINET_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _human_execution_by_default(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """AI の端末でも CI でも、テストの結果を同じにする(Issue #8)。
+
+    `ai_execution` の判定は import 時に確定しているため、AI の端末では装置が働いてしまう。全テストの
+    既定を『人間の実行』に固定し、子プロセスへ引き継がれないよう目印の環境変数も外す。装置のテストは、
+    判定を明示して差し替える。前後で、装置の差し替えが残っていないことも確かめる。
+    """
+    assert not production_write_guard.is_installed(), "the CLI guard leaked into this test"
+    for name in (*ai_execution.AI_MARKERS, ai_execution.PERMIT_VARIABLE):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ai_execution, "EXECUTION_KIND", ai_execution.ExecutionKind.HUMAN)
+    yield
+    assert not production_write_guard.is_installed(), "the CLI guard leaked out of this test"
 
 
 # --- Issue #277: cohort marker の自動付与 -----------------------------------------

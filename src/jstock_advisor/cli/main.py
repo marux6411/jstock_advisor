@@ -8,6 +8,7 @@ import typer
 from dotenv import load_dotenv
 
 from jstock_advisor.cli import (
+    ai_execution,  # noqa: F401 - .env の読込より前に、AI の実行かどうかを確定させる(Issue #8)
     allocation,
     allocation_detail,
     allocation_summary,
@@ -25,6 +26,7 @@ from jstock_advisor.cli import (
     judgment_safety_shadow,
     migrate,
     performance,
+    production_write_guard,
     replay,
     review,
     rules,
@@ -41,7 +43,10 @@ from jstock_advisor.cli import (
 # 既にOS環境変数として設定済みの値は上書きしない。ファイルが無くても無視される。
 load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
-app = typer.Typer(help="日本株 長期・高配当・株主優待重視の売買支援システム CLI")
+app = typer.Typer(
+    cls=production_write_guard.GuardedRootGroup,  # Issue #8: AI の実行の安全装置
+    help="日本株 長期・高配当・株主優待重視の売買支援システム CLI",
+)
 app.add_typer(holdings.app, name="holdings")
 app.add_typer(available_cash.app, name="available-cash")
 app.add_typer(watchlist.app, name="watchlist")
