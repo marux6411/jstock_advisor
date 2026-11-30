@@ -88,7 +88,7 @@ ROLE_ASSIGNMENT_SSOT = Issue #122 の最新の durable な体制記録
 優先順位の最終判断
 Human Gate の承認
 Production 変更の承認
-merge の承認と実行(MERGE_EXECUTOR = USER)
+merge の承認の根拠の決定と、docs のみの PR の merge の判断・実行(2.6節)
 release-blocker 解除の承認
 業務仕様上の最終意思決定
 ```
@@ -152,6 +152,7 @@ counterexample / missing path の確認(必要な場合)
 INDEPENDENT_REVIEW_SNAPSHOT の固定(3.14節)
 Phase 2 での developer claim との比較
 final review verdict
+docs 以外の PR の merge の実行(2.6節の条件を全て満たす場合だけ)
 ```
 
 ```
@@ -161,7 +162,8 @@ final review verdict
       Progress Status を管理すること
       finding を自分で修正すること
       レビュー対象の code / docs を自分で変更すること
-      merge / deploy を実行すること
+      2.6節の条件を満たさない PR、または docs のみの PR を merge すること
+      deploy を実行すること
 ```
 
 ```
@@ -169,6 +171,7 @@ REVIEWER_IS_REVIEW_ONLY = YES
 
 レビューを成立させるための read-only 調査と、
 許可された範囲の evidence 取得はレビューの責務に含む。
+2.6節の merge の実行は、レビューの判定ではなく、条件を満たした PR に対する操作である。
 ```
 
 **DEVELOPER_WITH_DEPLOY(開発者・デプロイ権限あり)**
@@ -258,6 +261,8 @@ review の基本的な流れは 3.14節の `REVIEW_SESSION_LIFECYCLE` が正本�
 ### 例
 
 ```
+docs のみの PR の場合(docs 以外の PR の merge は 2.6節)
+
 MANAGER   「MERGE_READY=YES。人間承認へ進んでよい」
           -> これは推奨であって承認ではない。merge してはいけない
 
@@ -268,6 +273,8 @@ USER      「PR #146 の SHA 9f4dac0e を merge してよい」
 ### 例外
 
 なし。管理者が利用者の承認を代行することはない。
+REVIEWER が docs 以外の PR を merge することも、承認の代行ではない
+(承認の根拠は利用者の決定である。2.6節)。
 
 ---
 
@@ -679,6 +686,8 @@ Production rollback / corrective mutation
 release-blocker REMOVE
 ```
 
+PR merge の承認の根拠と実行者は、PR の種類ごとに 2.6節が定める。
+
 これに加えて、既存 governance が人間承認を要求する操作
 (Production deploy / manual Production Lambda invocation /
 Production data write / migration / backfill / failure injection 等)は
@@ -749,6 +758,7 @@ PROPOSED   管理者 または作業 AI が提案・推奨しただけ
            人間の承認ではない
 
 APPROVED   ユーザーが対象と操作を明示的に承認した状態
+           (docs 以外の PR の merge は、2.6節の条件を全て満たした状態)
            まだ実行済みとは限らない
 
 EXECUTED   承認された操作が実際に実行された状態
@@ -768,6 +778,10 @@ MERGE_READY = YES
 
 ユーザーが GitHub 上で merge した
   -> APPROVED + EXECUTED
+     main CI を確認する前なので VERIFIED ではない
+
+REVIEWER が、2.6節の条件を全て満たした docs 以外の PR を merge した
+  -> APPROVED + EXECUTED。APPROVED の根拠は利用者の決定であり、PASS ではない(2.6節)
      main CI を確認する前なので VERIFIED ではない
 
 merge commit / origin/main / main CI SUCCESS を確認した
@@ -797,26 +811,81 @@ label を実際に削除した                         EXECUTED
 merge は Human Gate であり、実行主体を曖昧にしない。
 
 ```
-MERGE_EXECUTOR = USER
+MERGE_EXECUTOR = USER        docs のみの PR
+                 REVIEWER    docs 以外の PR
 ```
 
 ### ルール
+
+#### PR の種類
+
+**docs のみの PR** は、変更したファイルが**全て**次のいずれかである PR とする。
+
+```
+docs/ 配下の全ファイル(docs/policy_registry.yaml を含む)
+CLAUDE.md
+README.md
+infra/README.md
+```
+
+ほかのファイルが 1 つでも混ざる PR は、**docs 以外の PR** である。
+この区別は merge の実行者だけを決める
+([development_workflow.md](development_workflow.md) 11節の DOC_ONLY_CHANGE は
+検証手順の区別であり、別である)。
+
+#### docs のみの PR
+
+ユーザーが判断し、merge する。REVIEWER・管理者・作業 AI は merge しない。
+
+#### docs 以外の PR
+
+次の条件を**全て**満たした PR を、REVIEWER が merge する。
+
+```
+1  REVIEWER の独立レビューの最終判定が PASS である(3節 / 3.14節)
+   PASS_WITH_CONDITIONS / INSUFFICIENT_EVIDENCE / REJECT では満たさない
+2  レビューのスレッドが全て解決済みである
+3  必須 check が全て成功している
+4  管理者 が MERGE_READY = YES を提示している
+
+条件が 1 つでも欠ければ merge しない。判定できない場合も merge しない。
+条件は merge する exact PR head SHA に対して満たす(3.7節)。
+```
+
+REVIEWER は、管理者の `INSTRUCTION_ID` つきの指示(対象の PR と exact head SHA を
+示したもの)を受けてから merge する。指示は承認ではなく、上の条件の代わりにもならない。
+
+```
+REVIEWER_PASS_IS_MERGE_APPROVAL = NO
+
+merge の承認の根拠  2026-11-29 の USER 決定
+                    (条件を全て満たした docs 以外の PR は REVIEWER が merge する。Issue #5)
+PASS の意味         条件の 1 つであり、承認ではない
+MERGE_READY の意味  条件の 1 つであり、承認ではない
+```
+
+REVIEWER が merge を実行できることは、Production・ChangeSet・Issue close・
+release-blocker の Human Gate(2節)を 1 つも代替しない。
+
+#### 通常フロー
 
 通常フローは次のとおり。
 
 ```
 1  作業 AI が PR を作成する
-2  管理者 が PR をレビューする
+2  管理者 が PR をレビューする(管理者レビュー)。独立レビューは REVIEWER が行う(3.9〜3.14節)
 3  管理者 が MERGE_READY 判定を提示する
-4  ユーザーが GitHub 上で直接 merge する
+4  docs のみの PR   ユーザーが GitHub 上で直接 merge する
+   docs 以外の PR   REVIEWER が、上の条件を確かめて merge する
 5  管理者 が必要に応じて read-only の post-merge 確認を行う
 6  main CI を確認する
 7  Production は別の Human Gate
 ```
 
-通常は作業 AI へ「merge してください」という作業指示を出さない。
+通常は作業 AI(開発者)へ「merge してください」という作業指示を出さない。
+REVIEWER への merge の指示は、これとは別である(上の「docs 以外の PR」)。
 
-ユーザーが 管理者 へ事前に「merge を承認します」と宣言することは
+ユーザーが merge する場合、ユーザーが 管理者 へ事前に「merge を承認します」と宣言することは
 **必須ではない**。管理者 が `MERGE_READY` を提示したうえで
 ユーザー自身が GitHub で merge を実行した場合、
 
@@ -844,7 +913,7 @@ snapshot の記録項目は
 [development_workflow.md](development_workflow.md) 6.5.3節)。
 
 これは既存の review gate へ確認項目を 1 つ加えるものであり、
-**新しい Human Gate を増やすものではない。** `MERGE_EXECUTOR = USER` も
+**新しい Human Gate を増やすものではない。** `MERGE_EXECUTOR` も
 2節の Production Human Gate も変更しない。
 
 ### 例外
@@ -1280,7 +1349,7 @@ INSUFFICIENT_EVIDENCE  ≠  REJECT
 
 PASS_WITH_CONDITIONS   ≠  Human Gate 通過
     条件付き合格はレビューの結論であって、承認ではない。
-    merge / deploy には別途ユーザーの承認が要る。
+    merge は 2.6節の承認の根拠と条件による。deploy には別途ユーザーの承認が要る。
 ```
 
 ### 例
@@ -1413,9 +1482,10 @@ verification されていない自己申告である
 
 ### 目的
 
-merge を実行するのはユーザーである(2.6節)。
-したがって PR レビュー結果は、**ユーザーが GitHub 上で
-merge するかどうかをその場で判断できる**形で提示する必要がある。
+merge の実行者は PR の種類で決まる(2.6節)。
+したがって PR レビュー結果は、**docs のみの PR ではユーザーが GitHub 上で
+merge するかどうかをその場で判断でき、docs 以外の PR では REVIEWER が
+2.6節の条件を確かめられる**形で提示する必要がある。
 
 特に重要なのは、**残課題があること**と
 **その残課題が今回の merge を止めるべきか**は別だという点である。
@@ -1447,7 +1517,7 @@ MERGE_DECISION_RULES
        merge 前に修正が必要                    -> MERGE_BLOCKING_CONCERN = YES
 
   5  「技術的に merge 可能」と「利用者が merge を承認した」は別である
-     (MERGE_EXECUTOR = USER。2.6節)
+     (承認の根拠と MERGE_EXECUTOR は 2.6節)
 
   6  判定が何を読んで出されたかを提示に残す
      判定語だけを示すと、その判定を支える根拠は後からいくらでも作れる(3.14節)
@@ -1524,6 +1594,7 @@ MERGE_APPROVAL_IS_BOUND_TO_EXACT_REVIEWED_HEAD = YES
 
 merge の承認は、レビューした exact PR head SHA に紐づく。head が変われば
 以前の承認は失効する(2節の「承認はその操作・その対象に限る」と同じ原則)。
+docs 以外の PR では、head が変われば 2.6節の条件を新しい head で確かめ直す。
 
 ---
 
@@ -3155,7 +3226,7 @@ PRIORITY_RECONCILIATION_REQUIRED
 
 ### ユーザーが state を変えた後(merge 等)
 
-merge は 2.6節のとおり `MERGE_EXECUTOR = USER` であり、作業 AI は
+merge は 2.6節のとおり USER または REVIEWER が実行し(`MERGE_EXECUTOR`)、作業 AI は
 `PR_MERGED` / `MAIN_CI_PASS` を自ら書き戻せない。
 
 ```
@@ -3166,7 +3237,7 @@ reconciliation で具体的に何を確認するかの詳細契約は
 [development_workflow.md](development_workflow.md) 6.5.9節が正本であり、
 本節へ複製しない。本節が定めるのは、**その確認責任を誰が持つか**だけである。
 
-ユーザーによる merge・label 変更・Issue 操作の後、**次の 管理者 gate が
+ユーザーによる merge・label 変更・Issue 操作、または REVIEWER による merge の後、**次の 管理者 gate が
 reconciliation の確認責任を持つ。** 管理者 自身が durable comment を残しても、
 作業 AI へ reconciliation を指示してもよい。**「いずれ誰かが同期するだろう」
 として次工程へ進めない。**
@@ -3730,3 +3801,4 @@ Production の具体的な運用手順                          -> operations_ma
 | 2026-10-08 | 『ユーザーが state を変えた後(merge 等)』節の `NEXT_MANAGER_GATE_OWNS_RECONCILIATION = YES` の直後へ、reconciliation で具体的に何を確認するかの詳細契約の正本が development_workflow.md 6.5.9節であること(本節へ複製しない)と、本節が定めるのは確認責任を誰が持つかだけであることを、1 段落で明記した(Issue #659。#657 の Phase B から分割)。同じフラグが development_workflow.md 6.5.9節にも宣言されており、本文書側に正本の pointer が無かったため、片方だけを変えると食い違うおそれがあった(本文書の他の節〔同じ 5.5節の『ルール』と『Priority の鮮度確認』〕は『…が正本であり、本文書へ複製しない。本文書が定めるのは誰が実行するか / 誰が確認するかだけである』と明記する形を取っている)。★ 値(`YES`)・責任の割り当て(次の管理者 gate が確認責任を持つ)・意味は変更していない(SEMANTIC_CHANGE = NONE)。development_workflow.md は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
 | 2026-10-08 | 11節「公開リポジトリとしての取り扱い」の「記録が必要な場合は次を明示する」の記述を、開示レベル(DISCLOSURE)の小節へ置き換えて新設した(Issue #660)。PUBLIC_SANITIZED(既定)と、既存運用を正式化する PUBLIC_MINIMAL(PUBLIC_SANITIZED に追加する、より厳格な開示。security 面)の 2 段階を定め、適用条件(TRIGGER-A / B・NON-TRIGGER-C)、private evidence の traceability、遡及しないこと(RETROACTIVE_APPLICATION = NO)を明記した。**PUBLIC_MINIMAL の正式定義は merge では発効せず、人間による明示的な activation 宣言をもって発効する**(`DISCLOSURE_POLICY_ACTIVATION_STATE_SSOT`)。2026-10-04 の「公開禁止の定義」の小節〔USER の引用を含む〕は変更していない。コード・Production 挙動の変更なし |
 | 2026-10-20 | 11節『ルール』のコードブロックへ『ローカルファイルシステムの絶対パス(OS のユーザー名を含みうる)』の項目を追加し、参照の書き方(ファイル名のみ・リポジトリ内の相対パス・分類語)を 1 段落添えた(Issue #616。#593 への投稿に絶対パスが残った事後記録を受けた。MANAGER の割当に基づく docs のみの変更。規範本文の追記のため USER の merge)。**新しい検出の仕組みは足していない**(既存の検出経路は denylist 方式で、絶対パスという種類は対象外。機械検出は #616 の scope 外)。他の節・CLAUDE.md・運用手順書は変更していない。コード・Production 挙動の変更なし |
+| 2026-11-30 | merge の実行者を PR の種類で分けた(Issue #5。USER 決定 2026-11-29・2026-11-30)。2.6節を正本とし、docs のみの PR は USER が判断・merge し、docs 以外の PR は、独立レビューの最終判定 PASS・解決済みスレッド・必須 check の成功・`MERGE_READY = YES` の全てを満たす場合に、管理者の指示を受けて REVIEWER が merge する。承認の根拠は USER 決定であり、PASS も `MERGE_READY` も承認ではない。docs のみの PR の範囲を 2.6節に定めた。1節・2節・2.5節・3節・3.7節・5.5節は、2.6節への参照に合わせた。Production・ChangeSet・Issue close・release-blocker の Human Gate、管理者レビュー、判定語、2.7節は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |

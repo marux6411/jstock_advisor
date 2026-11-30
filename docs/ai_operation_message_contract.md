@@ -406,7 +406,8 @@ DOCS_SCOPE          = <許可する docs path のリスト>
 ```
 補助 permission は Human Gate を override しない。
 MERGE_ALLOWED = YES であっても、merge には
-user_manager_collaboration_protocol.md 2節・2.6節の人間承認が別途必要である。
+user_manager_collaboration_protocol.md 2節・2.6節の承認の根拠と条件が別途必要である。
+MERGE_ALLOWED = YES は、2.6節が定める実行者を変えない。
 ```
 
 ### 5.4 Human Gate との関係
@@ -1093,3 +1094,4 @@ Instruction に VERIFICATION_REQUIRED が無い場合は、その旨を報告し
 | 2026-09-13 | 8.1節へ **利用者向けの説明の水準を指す参照 1 行**を追加した(Issue #357)。8節は承認時に何を必ず提示するかを定めるが、**その提示を利用者が理解できる形にするための規則**(user_manager_collaboration_protocol.md 1.6節)への入口が無かった。**説明ルールの本文は複製していない**(二重管理しない。利用者判断)。1 行の pointer のみであり、**固定 4 節・gate 種別の表・例・8.3節・8.5節・見出し(anchor)はいずれも変更していない。** docs のみの変更であり、コード・Production 挙動の変更なし |
 | 2026-09-19 | 8.6節「承認要求(APPROVAL_REQUEST)と受領証(RECEIPT)の機械可読形式」を新設した(Issue #332 Unit 1-A)。承認が「誰の直接の操作か・何に対する承認か・いつ有効か」を検査できるよう、APPROVAL_REQUEST(REQUEST_ID / GATE_TYPE / SCOPE / EXECUTOR / TARGET_IDENTITY / TARGET_VERSION / ISSUE_OR_PR / REQUESTED_AT / VALID_UNTIL / APPROVAL_USE)と RECEIPT(REQUEST_ID / APPROVAL_DECISION / RECEIPT_CHANNEL / APPROVAL_SUMMARY / TARGET_IDENTITY / TARGET_VERSION / RECEIVED_AT / RECEIPT_STATE)の固定キー・固定値集合、REQUEST_ID の生成方式(単純連番を使わず、STATE_ID と同様の衝突耐性のある形式)、GATE_TYPE の値集合、架空値の例を定めた。RECEIPT は編集しない(事後編集の検出のため)。RECEIPT_STATE は APPROVAL_DECISION と一致させ(APPROVE のみ APPROVED、HOLD / REJECT は NOT_APPROVED)、食い違う RECEIPT は無効とする。以後の状態遷移は RECEIPT を編集せず追記の記録として残す。**本節は形式だけを定め、承認が有効である条件・状態遷移・TTL・binding は user_manager_collaboration_protocol.md 2.7節が正本である。** **本改訂は発効しない**(発効状態の正本は `HUMAN_GATE_AUTHENTICITY_ACTIVATION_STATE_SSOT` = Issue #332 の最新の durable な activation 記録。発効前は 8.1〜8.5 に従い、旧運用を継続する)。**8.1〜8.5 の提示形式・記録 field・8.5 の「本人性を保証しない」の記述はいずれも変更していない**(本人性は 8.6節でも保証しない)。protocol 2.7節の表に行が無い gate の新方式への含め方は未決定であり、AI が補っていない。設計の根拠は Issue #332 の v3 最終版(issuecomment-5737842742。DECIDED_BY = USER、MANAGER 経由のチャット指示として記録)。docs のみの変更であり、コード・Production 挙動の変更なし |
 | 2026-10-20 | 完了報告の例の `READY_FOR = MANAGER_PR_REVIEW` を `READY_FOR = REVIEWER_INDEPENDENT_REVIEW` へ改めた(Issue #363)。MANAGER / REVIEWER の分離(#353)の後、PR 作成後の次工程は REVIEWER の独立レビューであり、MANAGER はその trigger を引く役割のため(`READY_FOR` は例示の欄で、語彙を固定する規則ではない)。2026-09-06 の変更履歴の旧表現は historical record として変更していない。**新しい規則は足していない**。docs のみの変更であり、コード・Production 挙動の変更なし |
+| 2026-11-30 | 5.3節の `MERGE_ALLOWED` と承認の関係を、user_manager_collaboration_protocol.md 2.6節(merge の実行者の正本)に合わせた(Issue #5。USER 決定 2026-11-29・2026-11-30)。8節の提示形式・8.6節・10節は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
