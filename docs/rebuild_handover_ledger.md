@@ -16,9 +16,10 @@
 ## 2. 役割(旧 Issue #122 の体制記録に相当。要再確認)
 - USER = 利用者・最終承認者。
 - MANAGER = HANAKO(優先順位・指示・監視・USER への報告・USER 判断の記録)。
-- REVIEWER = サブちゃん(独立レビュー。docs 以外の PR を、PASS・解決済みスレッド・必須 CI の条件で merge)。
+- REVIEWER = サブちゃん(独立レビュー。docs 以外の PR を、条件を全て満たす場合に merge)。
 - DEVELOPER_WITH_DEPLOY = TARO、DEVELOPER = JIRO(main への merge 権なし)。
 - docs のみの PR は USER だけが判断・merge する。
+- **merge の項は確認済み**(USER 決定 2026-11-29・2026-11-30。新 Issue #5)。条件・承認の根拠・docs のみの PR の範囲は `docs/user_manager_collaboration_protocol.md` 2.6節が正本。この節のほかの項は、要再確認のままである。
 
 ## 3. 旧 Issue の activation 記録に依存していた規則(要再確認)
 CLAUDE.md と docs は、次の規則を「旧 Issue の最新の activation 記録を読め」としている。旧記録が無いため、USER が有効/無効を決め直す。
@@ -44,7 +45,7 @@ CLAUDE.md と docs は、次の規則を「旧 Issue の最新の activation 記
 - リリース③の対象は、新 Issue で作り直す。
 
 ## 7. 新リポジトリの設定(要作成)
-- 公開リポジトリ。main の分岐保護と、必須 check(layer-lock-drift・catalog-coverage・dependency-audit・pii-scan・test・secret-scan・typecheck・lint。pii-scan-commit-messages は PR のみ)。
+- 公開リポジトリ。main の分岐保護と、必須 check 9 件(layer-lock-drift・catalog-coverage・dependency-audit・pii-scan・test・secret-scan・typecheck・lint・pii-scan-commit-messages。pii-scan-commit-messages も必須で、PR だけで動く)。
 - label の体系(`docs/issue_label_policy.md`)の再作成。
 - Actions の権限を最小にする。
 

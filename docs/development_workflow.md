@@ -802,8 +802,7 @@ implementation
   → PR
   → required CI
   → MERGE_READY
-  → HUMAN MERGE APPROVAL
-  → merge
+  → merge(承認の根拠・条件・実行者は user_manager_collaboration_protocol.md 2.6節)
   → main CI
 ```
 
@@ -813,7 +812,8 @@ implementation
 - push は通常 push とし、**force push を使わない**
   (remote branch 公開後の履歴 rewrite を避けるため、rebase ではなく
   `git merge --no-ff origin/main` で最新 main を取り込む)。
-- **merge には人間の明示承認が必要**(9 節)。
+- **merge には人間の承認の根拠が必要**(10 節)。承認の根拠・条件・実行者は、PR の種類ごとに
+  [user_manager_collaboration_protocol.md](user_manager_collaboration_protocol.md) 2.6節が正本である。
 - merge method は通常の merge commit。squash / rebase merge / auto-merge /
   `--admin` は使用しない。承認対象の exact SHA に対してのみ成立させるため
   `--match-head-commit` を指定する。
@@ -1295,14 +1295,17 @@ docs のみの変更では pytest / mypy / ruff を機械的に回す必要は�
 ```
 CI_ON_FEATURE_BRANCH_PUSH = YES
 対象 branch                 issue-**
-起動する job                7(pii-scan-commit-messages を除く)
+起動する workflow           ci-branch.yml(ci.yml は PR・main への push・手動で起動する)
+起動する job                1(branch-full-pytest。必須 check ではない)
 ```
 
 feature branch(`issue-**`)へ push すると CI が自動で起動する。
 **PR 前レビューの時点で全体回帰の結果を見られる。**
+open の PR がある branch では全体 pytest を省き(PR の CI が行う)、
+Markdown のみの変更では、上の「CI 側の例外」と同じ判定で対象を絞る。
 
 ```
-実装 -> push -> CI(7 job) -> exact diff review -> PR -> CI(8 job) -> merge
+実装 -> push -> CI(1 job) -> exact diff review -> PR -> CI(必須 check 9 job) -> merge
 ```
 
 以前は `push` が `main` に限定されており、PR を作るまで CI が一度も走らなかった。
@@ -1310,10 +1313,11 @@ local full suite は禁止されているため、レビュー担当も作業者
 「全体が通るか」を知らないまま差分の是非を判断していたことになる。
 
 ```
-pii-scan-commit-messages は push では skip される。
+pii-scan-commit-messages は ci.yml の job で、PR だけで動く。
+feature branch への push では ci.yml が起動せず、main への push では skip される。
 同 job は「その PR が持ち込む commit message」(base..head)を走査するため、
 push イベントでは比較すべき base が定まらない。commit message の走査は
-PR の CI が担当する(main への push でも従来から skipped である)。
+PR の CI が担当する。
 ```
 
 **このルールはローカルの方針を変えない。**
@@ -1966,11 +1970,12 @@ handoff を残す既存の運用は維持する。そのうえで
 
 ### 6.5.9 人間が state を変えた後の責務
 
-merge は `MERGE_EXECUTOR = USER` であり(10節)、作業 AI だけでは全 transition を
-書き戻せない。
+merge は USER または REVIEWER が実行し(`MERGE_EXECUTOR`。
+user_manager_collaboration_protocol.md 2.6節)、作業 AI だけでは全 transition を
+書き戻せない。REVIEWER が merge した後も本節を適用する。
 
 ```
-worker が PR 作成 -> USER が GitHub 上で merge
+worker が PR 作成 -> USER または REVIEWER が GitHub 上で merge
   -> PR_MERGED / MAIN_CI_PASS を worker は書き戻せない
 ```
 
@@ -2462,6 +2467,9 @@ Issue の scope / AC 縮小(10.3節)
 
 補足:
 
+- **merge** の承認の根拠・条件・実行者は、PR の種類ごとに
+  [user_manager_collaboration_protocol.md](user_manager_collaboration_protocol.md) 2.6節が
+  定める(docs のみの PR は USER が判断・merge する)。ほかの操作には及ばない。
 - **ChangeSet の作成も Production 操作として扱う**(execute だけではない)。
 - ChangeSet の execute 承認は **exact ChangeSet ARN に対してのみ有効**。
   ChangeSet を再作成した場合、その承認は失効する。新しい ARN を提示して
@@ -2683,3 +2691,4 @@ USER 決定(2026-10-03。Issue #785。原本: Issue #122 の USER_DECISION_RECOR
 | 2026-10-03 | §12「docs の変更履歴の追記規則(CHANGELOG_APPEND_ONLY)」を新設し、§9 の末尾へ operations_manual.md 36.2 への pointer を 1 行追加した(Issue #785。**USER 決定 2026-10-03、原本 = Issue #122 issuecomment-5968256759 の 17 節**)。変更履歴は末尾 append-only(既存行を並べ替えず、最新を先頭へ insert しない。可能なら release 単位で 1 エントリ)。規則本文は本節のみとし、functional_spec.md・functional_domains.md の変更履歴の直前に pointer を 1 行置いた。あわせて operations_manual.md 36.2 に 36.2.1(デプロイ単位の明確化)・36.2.2(single window の定義)を原文引用で追記した。**既存の規則文は書き換えていない(追記のみ)。** 恒久規則の文書の変更であり、USER が merge する Human Gate(POLICY_AUTHORITY = HUMAN_ONLY)。コード・Production 挙動の変更なし |
 | 2026-10-20 | §4「ローカルテスト方針」の『全体回帰そのものは PR CI で必ず実行される』を、Markdown のみの変更の例外(#866)に合わせた(Issue #872)。従来の文は、Markdown のみの PR では事実と異なる(PR の CI では全体 pytest は実行されず、Markdown を読むテストの subset だけが実行される)。『コードを含む変更では PR CI で必ず実行される』へ限定し、CI 側の例外を 1 文で明記した(根拠への pointer = `scripts/ci_markdown_only.py`・`tests/ci_markdown_subset.txt`。規則の本文は複製していない)。**`LOCAL_FULL_PYTEST_DEFAULT = FORBIDDEN` / `FULL_SUITE_AUTHORITY = PR_CI` の意味はコードを含む変更について変更していない**。§4 の full suite を local 実行してよい場合(例外)も変更していない。docs のみの変更であり、コード・Production 挙動の変更なし。恒久規則の文面の変更のため USER の merge |
 | 2026-10-20 | 『管理者レビュー』の旧表現のうち、MANAGER / REVIEWER の分離(#353。2026-09-13 発効)の後に独立レビューの主体を誤読させうる 4 か所を明確にした(Issue #363)。release-blocker の解除に関する 3 か所(分類を勝手に変えない〔7 節〕の解除可否の判断・release scope 内の blocker remediation の解除の連鎖と解除条件〔9 節〕)の『管理者レビュー』を『REVIEWER の独立レビュー』へ(final verdict の所有者は REVIEWER = protocol 3節)。code WIP を解放しない時点の列挙(2.6.6 節)の 1 か所を『レビュー(MANAGER の事前レビュー・REVIEWER の独立レビューのどちら)が PASS した時点』へ。**1 か所ずつ意味を判定して直した**(単純置換ではない)。『push 前の 管理者レビュー は不要』(§3 の流れ。MANAGER の事前レビューを指し現在も正しい)は変更していない。`docs/functional_domains.md` の M.2『5 管理者レビュー』は、領域の宣言と lock の妥当性の確認という MANAGER の責務を指す正しい表現のため、判定して変更しなかった(分類 A)。変更履歴・過去コメントの旧表現は historical record として変更していない。**新しい規則は足していない**(既存の規則を一意にしただけ)。docs のみの変更であり、コード・Production 挙動の変更なし。恒久規則の文面の変更のため USER の merge |
+| 2026-11-30 | merge の実行者の記述を user_manager_collaboration_protocol.md 2.6節(正本)に合わせた(Issue #5。USER 決定 2026-11-29・2026-11-30)。3節・6.5.9節・10節を同節への参照にし、3節の参照先の誤り(9 節)を 10 節へ直した。4節の feature branch の CI の job 数を、現在の `ci.yml`・`ci-branch.yml`・ruleset(必須 check 9 件)に合わせた。10節の列挙・Production と ChangeSet の人間承認・11節・ローカルテスト方針は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
