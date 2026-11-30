@@ -35,6 +35,13 @@ Copy-Item .env.example .env
 (実際の送信は行われません)。`.env` は `.gitignore` で追跡対象外です。
 AWSデプロイ時はSecrets Manager経由で同等の値を設定する(下記「デプロイ手順」参照)。
 
+## AIがCLIを実行する場合の安全装置
+
+AI(`DEVELOPER_WITH_DEPLOY`以外)が`jstock`を実行した場合、AWSへの書込・通知の送信
+(LINEを含む)・別の処理の起動は、送る前に拒否される(終了コード5)。CLIが使う読取と、
+手元だけで完結する操作は変わらない。人間の実行には制約を加えない。見分け方・設定・
+限界は[docs/operations_manual.md](docs/operations_manual.md)の44節を参照。
+
 ## CLIコマンド例
 
 ```bash
@@ -181,6 +188,10 @@ pip-auditによる依存脆弱性スキャンを実行する。
 (毎時実行)による自動復旧を待つ。1時間以上復旧しない場合は以下のCLIで手動対応する
 (いずれも本番DynamoDBへ接続するため`AWS_LAMBDA_FUNCTION_NAME`環境変数トリックが
 必要。詳細手順は[docs/operations_manual.md](docs/operations_manual.md)参照)。
+
+AI(`DEVELOPER_WITH_DEPLOY`以外)が実行した場合、状態確認の2つは使えるが、
+`retry-finalize`・`retry-notification`・`retry-stock`・`abort`の`--execute`は拒否される
+(終了コード5。AWS_LAMBDA_FUNCTION_NAMEの有無によらない。運用手順書44節)。
 
 ```bash
 jstock watchlist-screening batch-status <batch_id>       # 状態確認(読み取り専用)

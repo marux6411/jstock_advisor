@@ -907,6 +907,7 @@ def _scan_environment(package_root: Path) -> _EnvironmentScan:
 # token(allocation 等)を名前に含むかには頼らない。
 _KNOWN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
     {
+        "AI_AGENT",
         "ALLOW_FULL_MARKET_SCREENING",
         "ALLOCATION_SHADOW_REF_KEY_SECRET_ARN",  # #603 F2-2b(wiring が読む。下の専用テストで固定)
         "AWS_LAMBDA_FUNCTION_NAME",
@@ -914,6 +915,7 @@ _KNOWN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
         "BUY_CANDIDATE_QUEUE_URL",
         "BUY_CANDIDATE_SQS_DISPATCH_ENABLED",
         "CANDIDATE_UNIVERSE_CACHE_BUCKET",
+        "CLAUDECODE",
         "DYNAMODB_TABLE_PREFIX",
         "EDINET_API_KEY",
         "GITHUB_APP_SECRET_ARN",
@@ -923,6 +925,7 @@ _KNOWN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
         "HOLDINGS_WATCHLIST_SQS_DISPATCH_ENABLED",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
         "JSTOCK_CONFIG_DIR",
+        "JSTOCK_AI_PRODUCTION_ROLE",
         "LINE_CHANNEL_ACCESS_TOKEN",
         "LINE_CHANNEL_SECRET",
         "LINE_USER_ID",
