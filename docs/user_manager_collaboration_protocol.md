@@ -852,6 +852,9 @@ infra/README.md
 条件は merge する exact PR head SHA に対して満たす(3.7節)。
 ```
 
+REVIEWER は、管理者の `INSTRUCTION_ID` つきの指示(対象の PR と exact head SHA を
+示したもの)を受けてから merge する。指示は承認ではなく、上の条件の代わりにもならない。
+
 ```
 REVIEWER_PASS_IS_MERGE_APPROVAL = NO
 
@@ -879,7 +882,8 @@ release-blocker の Human Gate(2節)を 1 つも代替しない。
 7  Production は別の Human Gate
 ```
 
-通常は作業 AI へ「merge してください」という作業指示を出さない。
+通常は作業 AI(開発者)へ「merge してください」という作業指示を出さない。
+REVIEWER への merge の指示は、これとは別である(上の「docs 以外の PR」)。
 
 ユーザーが merge する場合、ユーザーが 管理者 へ事前に「merge を承認します」と宣言することは
 **必須ではない**。管理者 が `MERGE_READY` を提示したうえで
@@ -3797,4 +3801,4 @@ Production の具体的な運用手順                          -> operations_ma
 | 2026-10-08 | 『ユーザーが state を変えた後(merge 等)』節の `NEXT_MANAGER_GATE_OWNS_RECONCILIATION = YES` の直後へ、reconciliation で具体的に何を確認するかの詳細契約の正本が development_workflow.md 6.5.9節であること(本節へ複製しない)と、本節が定めるのは確認責任を誰が持つかだけであることを、1 段落で明記した(Issue #659。#657 の Phase B から分割)。同じフラグが development_workflow.md 6.5.9節にも宣言されており、本文書側に正本の pointer が無かったため、片方だけを変えると食い違うおそれがあった(本文書の他の節〔同じ 5.5節の『ルール』と『Priority の鮮度確認』〕は『…が正本であり、本文書へ複製しない。本文書が定めるのは誰が実行するか / 誰が確認するかだけである』と明記する形を取っている)。★ 値(`YES`)・責任の割り当て(次の管理者 gate が確認責任を持つ)・意味は変更していない(SEMANTIC_CHANGE = NONE)。development_workflow.md は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
 | 2026-10-08 | 11節「公開リポジトリとしての取り扱い」の「記録が必要な場合は次を明示する」の記述を、開示レベル(DISCLOSURE)の小節へ置き換えて新設した(Issue #660)。PUBLIC_SANITIZED(既定)と、既存運用を正式化する PUBLIC_MINIMAL(PUBLIC_SANITIZED に追加する、より厳格な開示。security 面)の 2 段階を定め、適用条件(TRIGGER-A / B・NON-TRIGGER-C)、private evidence の traceability、遡及しないこと(RETROACTIVE_APPLICATION = NO)を明記した。**PUBLIC_MINIMAL の正式定義は merge では発効せず、人間による明示的な activation 宣言をもって発効する**(`DISCLOSURE_POLICY_ACTIVATION_STATE_SSOT`)。2026-10-04 の「公開禁止の定義」の小節〔USER の引用を含む〕は変更していない。コード・Production 挙動の変更なし |
 | 2026-10-20 | 11節『ルール』のコードブロックへ『ローカルファイルシステムの絶対パス(OS のユーザー名を含みうる)』の項目を追加し、参照の書き方(ファイル名のみ・リポジトリ内の相対パス・分類語)を 1 段落添えた(Issue #616。#593 への投稿に絶対パスが残った事後記録を受けた。MANAGER の割当に基づく docs のみの変更。規範本文の追記のため USER の merge)。**新しい検出の仕組みは足していない**(既存の検出経路は denylist 方式で、絶対パスという種類は対象外。機械検出は #616 の scope 外)。他の節・CLAUDE.md・運用手順書は変更していない。コード・Production 挙動の変更なし |
-| 2026-11-30 | merge の実行者を PR の種類で分けた(Issue #5。USER 決定 2026-11-29・2026-11-30)。2.6節を正本とし、docs のみの PR は USER が判断・merge し、docs 以外の PR は、独立レビューの最終判定 PASS・解決済みスレッド・必須 check の成功・`MERGE_READY = YES` の全てを満たす場合に REVIEWER が merge する。承認の根拠は USER 決定であり、PASS も `MERGE_READY` も承認ではない。docs のみの PR の範囲を 2.6節に定めた。1節・2節・2.5節・3節・3.7節・5.5節は、2.6節への参照に合わせた。Production・ChangeSet・Issue close・release-blocker の Human Gate、管理者レビュー、判定語、2.7節は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
+| 2026-11-30 | merge の実行者を PR の種類で分けた(Issue #5。USER 決定 2026-11-29・2026-11-30)。2.6節を正本とし、docs のみの PR は USER が判断・merge し、docs 以外の PR は、独立レビューの最終判定 PASS・解決済みスレッド・必須 check の成功・`MERGE_READY = YES` の全てを満たす場合に、管理者の指示を受けて REVIEWER が merge する。承認の根拠は USER 決定であり、PASS も `MERGE_READY` も承認ではない。docs のみの PR の範囲を 2.6節に定めた。1節・2節・2.5節・3節・3.7節・5.5節は、2.6節への参照に合わせた。Production・ChangeSet・Issue close・release-blocker の Human Gate、管理者レビュー、判定語、2.7節は変更していない。docs のみの変更であり、コード・Production 挙動の変更なし |
