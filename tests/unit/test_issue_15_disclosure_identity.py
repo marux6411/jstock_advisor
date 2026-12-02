@@ -439,10 +439,14 @@ def test_c2_document_info_correction_row_with_same_id_is_one_message(
     world = _world(tmp_path, [original])
     _run_handler(monkeypatch, world, _RUN_1)
     world.edinet.docs.append(corrected_row)
-    _run_handler(monkeypatch, world, _RUN_2)
-    _run_handler(monkeypatch, world, _RUN_NEXT_DAY)
+    second = _run_handler(monkeypatch, world, _RUN_2)
+    third = _run_handler(monkeypatch, world, _RUN_NEXT_DAY)
 
     assert len(world.line.sent) == 1
+    # finder は書類番号で重複を除くので、修正の行で検知が 2 件にならない
+    assert second == {"alerts": 1, "notified": 0}
+    assert third == {"alerts": 1, "notified": 0}
+    assert world.edinet.downloads == ["S100TST1"]
 
 
 def test_c2_reordered_listing_and_cache_rebuild_do_not_resend(
@@ -486,6 +490,56 @@ def test_c2_other_stock_with_same_document_id_text_is_not_suppressed(tmp_path: P
     assert _notify(service, _STOCK, "edinet:S100TST1", published, _RUN_1) is True
     assert _notify(service, _OTHER_STOCK, "edinet:S100TST1", published, _RUN_1) is True
     assert len(world.line.sent) == 2
+
+
+def _service_failing_first_log_save(world: _World) -> LineNotificationService:
+    """1 回目の記録の保存だけが失敗する service(push は成功し、claim は SENT になる)。"""
+    service = _service(world)
+    real_save = service._log_repo.save
+    calls = {"n": 0}
+
+    def _fail_first_save(log: NotificationLog) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("合成の保存失敗")
+        real_save(log)
+
+    service._log_repo.save = _fail_first_save  # type: ignore[method-assign]
+    published = dt.datetime(2026, 10, 5, tzinfo=dt.UTC)
+    with pytest.raises(RuntimeError, match="合成の保存失敗"):
+        _notify(service, _STOCK, "edinet:S100TST1", published, _RUN_1)
+    assert len(world.line.sent) == 1
+    assert world.disclosure_logs() == []
+    return service
+
+
+def test_c2_claim_identity_distinguishes_documents_after_log_save_failure(
+    tmp_path: Path,
+) -> None:
+    """記録の保存だけ失敗した後(claim は SENT、記録は無い)でも、同じ日の別の書類は送る。
+
+    claim の identity に識別(hash)が入るため、別の claim になる。identity から hash を
+    外すと、prev が同じ(どちらも NONE)ため、別の書類が送信済みと見なされて欠ける。
+    """
+    world = _world(tmp_path, [])
+    service = _service_failing_first_log_save(world)
+
+    published = dt.datetime(2026, 10, 5, tzinfo=dt.UTC)
+    assert _notify(service, _STOCK, "edinet:S100TST2", published, _RUN_1) is True
+    assert len(world.line.sent) == 2
+
+
+def test_c2_same_document_after_log_save_failure_is_repaired_not_resent(
+    tmp_path: Path,
+) -> None:
+    """記録の保存だけ失敗した書類の再実行は、claim の repair で記録だけを直し、再送しない。"""
+    world = _world(tmp_path, [])
+    service = _service_failing_first_log_save(world)
+
+    published = dt.datetime(2026, 10, 5, tzinfo=dt.UTC)
+    assert _notify(service, _STOCK, "edinet:S100TST1", published, _RUN_2) is False
+    assert len(world.line.sent) == 1
+    assert len(world.disclosure_logs()) == 1
 
 
 # --- M0: 修正の直後の再送(USER が承認した範囲と件数) ------------------------------------------
