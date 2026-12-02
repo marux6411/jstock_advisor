@@ -35,6 +35,9 @@ from jstock_advisor.interfaces.types import Disclosure
 from jstock_advisor.providers._failure import raise_provider_data_error
 
 _EDINET_PROVIDER_NAME = "edinet"
+# Issue #15: Disclosure.source_document_id の接頭辞。別の provider の識別子と
+# 混ざらないように、出所を名前に含める。
+_EDINET_DOCUMENT_ID_PREFIX = "edinet:"
 
 # infrastructure層のEDINET固有失敗種別を、domain契約の3値へ正規化する対応表
 # (Issue #53 Phase B2: EdinetFailureReasonをdomainへ漏らさないための境界変換)。
@@ -88,6 +91,9 @@ class EdinetYfinanceDisclosureProvider:
                     summary=record.summary,
                     url=None,
                     source=source,
+                    # Issue #15: 書類番号は書類ごとに一意(訂正も別の番号)。
+                    # 重要開示の速報は、これで同じ日の別の開示を区別する。
+                    source_document_id=f"{_EDINET_DOCUMENT_ID_PREFIX}{record.doc_id}",
                 )
                 for record in scan.cache.records
                 if record.submit_date >= since

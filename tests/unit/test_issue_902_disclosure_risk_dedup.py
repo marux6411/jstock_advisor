@@ -120,6 +120,7 @@ def _notify(
         matched_keywords=_KEYWORD,
         published_at=published,
         now=now,
+        source_document_id=None,
     )
 
 

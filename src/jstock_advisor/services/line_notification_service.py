@@ -199,6 +199,36 @@ _RECOMMENDATION_TO_NOTIFICATION_TYPE: dict[RecommendationType, NotificationType]
 
 _DISCLAIMER = "※最終的な投資判断は利用者が行ってください。"
 
+
+def _disclosure_content_hash(
+    *,
+    stock_code: str,
+    published_at: dt.datetime,
+    disclosure_title: str,
+    source_document_id: str | None,
+) -> str:
+    """重要開示の速報の「同じ開示」の識別(content_hash)を返す(Issue #15)。
+
+    - 書類の識別子がある場合: `sha256("v2|<銘柄>|<識別子>")` の先頭16桁。
+      `v2` は旧い式の値と衝突させないための版。銘柄を含めるのは、別の銘柄の記録と
+      混ざらないようにするため(記録は銘柄ごとに読むが、識別の意味として持たせる)。
+    - 識別子が欠けた場合(None・空・空白だけ): 従来の式
+      `sha256("<銘柄>|<公開日時のISO形式>|<題名>")` の先頭16桁に戻し、WARNINGを出す。
+      止めると速報が欠け、毎回別の識別にすると毎回再送になるため。欠けた開示どうしは
+      従来と同じく、同じ日の同じ題名を区別できない。ログには銘柄だけを出す
+      (題名・概要は出さない)。
+    """
+    if source_document_id is None or not source_document_id.strip():
+        logger.warning(
+            "disclosure_risk identity fallback: source_document_id missing "
+            "stock_code=%s (legacy identity stock_code|published_at|title is used)",
+            stock_code,
+        )
+        legacy = f"{stock_code}|{published_at.isoformat()}|{disclosure_title}"
+        return hashlib.sha256(legacy.encode()).hexdigest()[:16]
+    return hashlib.sha256(f"v2|{stock_code}|{source_document_id}".encode()).hexdigest()[:16]
+
+
 # --- LINE通知dedupの原子化(Issue #17) --------------------------------------
 # stale claim判定の閾値(秒)。CLAIMEDのままこの時間を超えたclaimは、取得した
 # 実行がpush前にcrash/timeoutしたとみなし、後続の同一identity実行がtakeover
@@ -3445,13 +3475,30 @@ class LineNotificationService:
         published_at: dt.datetime,
         now: dt.datetime,
         stock_name: str | None = None,
+        *,
+        source_document_id: str | None,
     ) -> bool:
         """適時開示からリスクキーワードが検出された場合に速報として送信する。
 
-        同一開示(published_at+タイトルで識別)は再送しない。この再送抑止は
-        通知検証モード機能(2026-08追加、およびそのDRY_RUN拡張)の対象外
-        (個別銘柄の売買判断通知ではなく、適時開示の存在を知らせる事実通知の
-        ため)。
+        同一開示は再送しない。★ Issue #15: 「同一開示」は出所の書類の識別子
+        (`source_document_id`。EDINET は書類番号)で識別する。以前は
+        published_at+タイトルで識別していたが、EDINET の provider は題名が固定で
+        公開日時が提出日の00:00 UTCのため、**同じ銘柄・同じ日の2件目以降の開示が
+        送信済みとして送られなかった**。識別子が欠けた場合(None・空・空白)だけ
+        従来の式に戻し、WARNINGを出す(`_disclosure_content_hash()`)。
+        `source_document_id`は既定値の無いキーワード専用引数であり、呼び出し元の
+        渡し忘れを型検査と実行時(TypeError)で検出する(渡し忘れると、その経路だけ
+        不具合が残るため)。
+
+        ★ M0(USERの決定。2026-12-02): 旧い式の記録は見ない。修正の反映後の最初の
+        実行で、検知の窓の中の送信済みの開示が1回だけ再送されうる(銘柄・提出日の
+        組ごとに通常1通まで)。旧い記録も見る形にすると、同じ日の別の開示に当たって
+        欠落を作るため採らない(Issue #15 の設計 3節)。
+
+        通知検証モード(VALIDATION)でも本メソッドへ到達する。そのときの抑止は
+        下の#109の注記のとおり(記録を書かないため、再送抑止の根拠は増えない)。
+        以前ここにあった「通知検証モード機能の対象外」という記述は、#109で
+        handlerがexecution_modeを読むようになった後は誤りである(Issue #15 で削除)。
 
         ★ Issue #902: 重複の判定は**その銘柄・IMPORTANT_DISCLOSUREの送信記録の全件**
         との比較である(以前は直近1件とだけ比べていたため、同じ銘柄に一致する開示が
@@ -3459,9 +3506,9 @@ class LineNotificationService:
         通知記録が残っている期間**であり、記録のTTL(NOTIFICATION_LOG_RETENTION_DAYS =
         730日。IMPORTANT_DISCLOSUREはTTL免除ではない)がそのまま窓になる。
         `disclosure_check_service._LOOKBACK_DAYS`(7日)は「どの開示を取得するか」の範囲で、
-        この比較の範囲ではない。content_hashに公開日時とタイトルが入るため、730日前に
+        この比較の範囲ではない。content_hashに銘柄と書類の識別子が入るため、730日前に
         同じhashが成立するのは同一の開示であり、「同一開示は再送しない」という既存の契約の
-        とおりである。
+        とおりである(識別子が欠けた場合は従来の式で、同じ日の同じ題名の開示は区別できない)。
 
         ★ 順序は挙動で固定されている: `lookup.undecidable`(過去の記録を読めなかった)を
         **先に**確認し、読めなかったときは全件比較へ進まず送らない(#279)。
@@ -3475,9 +3522,12 @@ class LineNotificationService:
         いずれも抑止される。到達したうえで抑止されることは
         tests/unit/test_line_notification_service_dry_run.pyで固定している。
         """
-        content_hash = hashlib.sha256(
-            f"{stock_code}|{published_at.isoformat()}|{disclosure_title}".encode()
-        ).hexdigest()[:16]
+        content_hash = _disclosure_content_hash(
+            stock_code=stock_code,
+            published_at=published_at,
+            disclosure_title=disclosure_title,
+            source_document_id=source_document_id,
+        )
         lookup = self._log_repo.latest_by_stock_and_type(
             stock_code, NotificationType.IMPORTANT_DISCLOSURE
         )
@@ -3509,7 +3559,8 @@ class LineNotificationService:
         lines.append(f"開示日時: {format_jst(published_at)}")
         lines.append(_DISCLAIMER)
         # Issue #17: claim identityは既存dedupと同じ「同一開示」のcontent_hash
-        # (stock_code|published_at|title)+prev。
+        # (Issue #15 以降は銘柄+書類の識別子。欠けた場合は stock_code|published_at|title)
+        # +prev。prev は同時の実行の扱いのため変えない(Issue #15 の USER の決定 Q5)。
         member = NotificationClaimMember(
             notification_id=str(uuid.uuid4()),
             notification_type=NotificationType.IMPORTANT_DISCLOSURE,
