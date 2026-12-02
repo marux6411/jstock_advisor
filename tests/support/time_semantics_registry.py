@@ -328,6 +328,19 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:allocation_inputs",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #15(重要開示の速報の識別を書類番号にする): M0 の再送が検知の窓(JST の評価日の
+    # 7 日前を含み、8 日前を含まない)に限られることを、UTC と JST で暦日が違う時刻で確かめる。
+    # T3 = 時刻由来の値(now → JST の評価日 → 窓)で、取得する開示と送る速報が変わる consumer
+    # (disclosure_check_service・finder を通す。src の時刻の扱いは変えていない)。T4 = 固定の
+    # 日時と literal の期待値を新規に導入した。wall clock・freezegun は使わない(handler・CLI の
+    # `dt.datetime.now` は固定の時刻へ差し替える)。可変の module-level state を持たないため、
+    # cohort の相手はいない(SOLO。先例 #926 / #603)。
+    _Entry(
+        module="tests/unit/test_issue_15_disclosure_identity.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:disclosure_identity",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -345,6 +358,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_holding_decision_service_audit_fields.py",
         "tests/unit/test_issue_52_session_aware_future_date.py",
         "tests/unit/test_issue_143_test_clock_determinism.py",
+        "tests/unit/test_issue_15_disclosure_identity.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

@@ -308,6 +308,8 @@ def analyze_disclosure_check(
                 published_at=alert.disclosure.published_at,
                 now=now,
                 stock_name=alert.stock_name,
+                # Issue #15: 同じ銘柄・同じ日の別の開示を区別する識別子。
+                source_document_id=alert.disclosure.source_document_id,
             )
             typer.echo(
                 "  → LINE通知しました" if sent else "  → 同一開示のため通知をスキップしました"

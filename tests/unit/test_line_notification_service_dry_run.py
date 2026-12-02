@@ -398,6 +398,7 @@ def _notify_disclosure(service: LineNotificationService) -> bool:
         published_at=_DISCLOSED_AT,
         now=_NOW,
         stock_name="銘柄 X",
+        source_document_id=None,
     )
 
 

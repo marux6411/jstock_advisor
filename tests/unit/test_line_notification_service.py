@@ -595,6 +595,7 @@ def test_disclosure_risk_notification_is_sent(service_and_repos) -> None:
         matched_keywords=["特別調査委員会"],
         published_at=_NOW,
         now=_NOW,
+        source_document_id=None,
     )
     assert sent is True
     assert len(client.sent) == 1
@@ -611,6 +612,7 @@ def test_disclosure_risk_notification_dedup_for_same_disclosure(service_and_repo
         matched_keywords=["特別調査委員会"],
         published_at=_NOW,
         now=_NOW,
+        source_document_id=None,
     )
     sent = service.notify_disclosure_risk(
         stock_code="2914",
@@ -619,6 +621,7 @@ def test_disclosure_risk_notification_dedup_for_same_disclosure(service_and_repo
         matched_keywords=["特別調査委員会"],
         published_at=_NOW,
         now=_NOW + dt.timedelta(hours=1),
+        source_document_id=None,
     )
     assert sent is False
     assert len(client.sent) == 1
@@ -633,6 +636,7 @@ def test_disclosure_risk_notification_resends_for_different_disclosure(service_a
         matched_keywords=["特別調査委員会"],
         published_at=_NOW,
         now=_NOW,
+        source_document_id=None,
     )
     sent = service.notify_disclosure_risk(
         stock_code="2914",
@@ -641,6 +645,7 @@ def test_disclosure_risk_notification_resends_for_different_disclosure(service_a
         matched_keywords=["継続企業の前提に関する重要事象"],
         published_at=_NOW + dt.timedelta(days=1),
         now=_NOW + dt.timedelta(days=1),
+        source_document_id=None,
     )
     assert sent is True
     assert len(client.sent) == 2

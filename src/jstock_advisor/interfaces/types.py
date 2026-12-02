@@ -412,6 +412,12 @@ class Disclosure(ImmutableSnapshot):
     summary: str | None = None
     url: str | None = None
     source: DataSourceReference
+    # Issue #15: 開示の出所での書類の識別子(EDINET は `edinet:<書類番号>`)。
+    # 重要開示の速報の「同じ開示」の識別に使う。title・published_at は開示ごとに
+    # 異ならないことがある(EDINET の provider は題名が固定で、公開日時が提出日の
+    # 00:00 UTC)ため、それだけでは同じ銘柄・同じ日の別の開示を区別できない。
+    # 識別子を持たない provider(mock 等)は None のままでよい(従来の識別に戻る)。
+    source_document_id: str | None = None
 
 
 class NewsItem(ImmutableSnapshot):
