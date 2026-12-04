@@ -26,6 +26,7 @@ import urllib.request
 from jstock_advisor.infrastructure.edinet.types import (
     CACHED_DOC_TYPE_CODES,
     EdinetDocumentEntry,
+    EdinetDocumentErrorClass,
     EdinetDownloadResult,
     EdinetFailureReason,
     EdinetFetchStatus,
@@ -128,16 +129,110 @@ class EdinetClient:
         try:
             with urllib.request.urlopen(url, timeout=60) as resp:  # noqa: S310
                 data: bytes = resp.read()
+                content_type = _content_type(resp)
         except TimeoutError:
-            return EdinetDownloadResult(
-                EdinetFetchStatus.FETCH_FAILED, None, EdinetFailureReason.TIMEOUT
-            )
+            return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "TIMEOUT", timeout=True)
+        except urllib.error.HTTPError as exc:
+            # Issue #19: HTTP の状態コードのエラーは、404 を含めて一時的(今の動作と同じ。
+            # その日を未完了にして取り直し続ける)。404 を保留にすると、HTTP の 404 が一律に
+            # 返る障害で 24 時間後に確定して書類を失い、#19 の前より悪くなる(独立レビュー
+            # #19 issuecomment-7409441302 の (ii))。HTTP の 404 の扱いは #32 で決める。
+            # JSON の 404(HTTP 200)は、書類に固有の失敗(保留)のまま。
+            return _download_failed(EdinetDocumentErrorClass.TRANSIENT, f"HTTP_{exc.code}")
         except (urllib.error.URLError, OSError):
-            return EdinetDownloadResult(
-                EdinetFetchStatus.FETCH_FAILED, None, EdinetFailureReason.DOWNLOAD_ERROR
-            )
+            return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "NETWORK")
         if not data:
-            return EdinetDownloadResult(
-                EdinetFetchStatus.FETCH_FAILED, None, EdinetFailureReason.DOWNLOAD_ERROR
-            )
+            return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "EMPTY_BODY")
+        return _classify_download_body(data, content_type)
+
+
+# --- Issue #19: 書類取得の応答の分類 ------------------------------------------------------
+#
+# EDINET API は書類取得のエラーでも HTTP 200 を返す。成功(ZIP)・不開示(PDF)・エラー
+# (JSON)は Content-Type で見分ける(仕様書 3-1-7・3-3)。Content-Type が無い場合だけ、
+# 本文の先頭で見分ける。URL(API key を含む)・JSON の message は、どこにも残さない。
+
+_JSON_STATUS_DOCUMENT_SPECIFIC = frozenset({"404"})
+
+
+def _content_type(resp: object) -> str | None:
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    value = headers.get("Content-Type")
+    return value.split(";", 1)[0].strip().lower() if isinstance(value, str) and value else None
+
+
+def _download_failed(
+    error_class: EdinetDocumentErrorClass, reason_code: str, *, timeout: bool = False
+) -> EdinetDownloadResult:
+    """失敗の結果。`failure_reason` は今までと同じ値(TIMEOUT / DOWNLOAD_ERROR)にする。"""
+    return EdinetDownloadResult(
+        EdinetFetchStatus.FETCH_FAILED,
+        None,
+        EdinetFailureReason.TIMEOUT if timeout else EdinetFailureReason.DOWNLOAD_ERROR,
+        error_class=error_class,
+        reason_code=reason_code,
+    )
+
+
+def _body_kind(data: bytes, content_type: str | None) -> str:
+    """応答の種類(zip / pdf / json / other)を決める。"""
+    if content_type is not None:
+        if content_type in ("application/octet-stream", "application/zip"):
+            return "zip"
+        if content_type == "application/pdf":
+            return "pdf"
+        if content_type == "application/json" or content_type.endswith("+json"):
+            return "json"
+        return "other"
+    if data.startswith(b"PK"):
+        return "zip"
+    if data.startswith(b"%PDF"):
+        return "pdf"
+    if data.lstrip().startswith(b"{"):
+        return "json"
+    return "other"
+
+
+def _json_status(data: bytes) -> str | None:
+    """JSON のエラー応答から status を取り出す(metadata.status・status・StatusCode の順)。"""
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    metadata = body.get("metadata")
+    candidates = [
+        metadata.get("status") if isinstance(metadata, dict) else None,
+        body.get("status"),
+        body.get("StatusCode"),
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, bool):
+            continue
+        if isinstance(candidate, int):
+            return str(candidate)
+        if isinstance(candidate, str) and candidate.strip().isdigit():
+            return candidate.strip()
+    return None
+
+
+def _classify_download_body(data: bytes, content_type: str | None) -> EdinetDownloadResult:
+    kind = _body_kind(data, content_type)
+    if kind == "zip":
         return EdinetDownloadResult(EdinetFetchStatus.SUCCESS_WITH_DOCUMENTS, data)
+    if kind == "pdf":
+        # 不開示の書類は PDF だけを返す(仕様書 3-1-7)。取り直しても変わらない。
+        return _download_failed(EdinetDocumentErrorClass.UNRETRIEVABLE, "NOT_DISCLOSED_PDF")
+    if kind == "json":
+        status = _json_status(data)
+        if status is None:
+            return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "API_UNKNOWN")
+        if status in _JSON_STATUS_DOCUMENT_SPECIFIC:
+            return _download_failed(EdinetDocumentErrorClass.DOCUMENT_SPECIFIC, f"API_{status}")
+        # 400・401 は全ての書類に同時に起きる要求・設定の誤りのため、保留として数えず
+        # 一時的にする(保留にすると、上限の後に全書類を黙って確定させてしまう)。
+        return _download_failed(EdinetDocumentErrorClass.TRANSIENT, f"API_{status}")
+    return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "UNEXPECTED_CONTENT")

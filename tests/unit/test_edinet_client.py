@@ -25,6 +25,13 @@ _DATE = dt.date(2026, 8, 31)
 
 
 class _FakeResponse(io.BytesIO):
+    """urlopen の応答の代役。Issue #19 で、書類取得は Content-Type で応答を見分けるように
+    なったため、`headers` を持てるようにした(既定は Content-Type なし)。"""
+
+    def __init__(self, data: bytes, content_type: str | None = None) -> None:
+        super().__init__(data)
+        self.headers = {"Content-Type": content_type} if content_type else {}
+
     def __enter__(self) -> _FakeResponse:
         return self
 
@@ -177,7 +184,12 @@ def test_missing_results_key_is_parse_error_not_empty(monkeypatch: pytest.Monkey
 
 
 def test_download_success_returns_payload(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_urlopen(monkeypatch, b"zip-bytes")
+    # Issue #19: 書類取得は Content-Type で ZIP を見分ける(EDINET はエラーでも HTTP 200 を返す)。
+    monkeypatch.setattr(
+        client_module.urllib.request,
+        "urlopen",
+        lambda url, timeout=0: _FakeResponse(b"zip-bytes", "application/octet-stream"),
+    )
 
     result = EdinetClient(api_key="k").download_document_zip("DOC1")
 

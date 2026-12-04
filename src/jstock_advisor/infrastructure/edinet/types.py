@@ -81,13 +81,37 @@ class EdinetListResult:
         return self.status is not EdinetFetchStatus.FETCH_FAILED
 
 
+class EdinetDocumentErrorClass(StrEnum):
+    """書類取得(type=5)の失敗の分類(Issue #19)。
+
+    EDINET API は書類取得のエラーでも HTTP 200 を返し、Content-Type で見分ける
+    (ZIP = 成功、PDF = 不開示、JSON = エラー。仕様書 3-1-7・3-3)。以前は JSON・PDF を
+    成功の ZIP として扱い、CSV が無いため「対象なし」として黙って捨てていた。
+
+    TRANSIENT          一時的な失敗。その日を未完了にする(回数を数えない)
+    DOCUMENT_SPECIFIC  書類に固有の失敗(保留)。上限(24 時間かつ 2 回以上)の後に確定する
+    UNRETRIEVABLE      取得できない(確定)。理由とともに記録し、その日を完了にする
+    """
+
+    TRANSIENT = "TRANSIENT"
+    DOCUMENT_SPECIFIC = "DOCUMENT_SPECIFIC"
+    UNRETRIEVABLE = "UNRETRIEVABLE"
+
+
 @dataclass(frozen=True)
 class EdinetDownloadResult:
-    """書類ZIPのダウンロード結果。FETCH_FAILED時のpayloadは必ずNone。"""
+    """書類ZIPのダウンロード結果。FETCH_FAILED時のpayloadは必ずNone。
+
+    Issue #19: `error_class` と `reason_code` は FETCH_FAILED の内訳(永続化しない)。
+    既定値は TRANSIENT 扱い(None)で、項目を持たない既存の呼び出し・偽物はそのまま動く。
+    `failure_reason` の値と provider の対応表は変えていない。
+    """
 
     status: EdinetFetchStatus
     payload: bytes | None = None
     failure_reason: EdinetFailureReason | None = None
+    error_class: EdinetDocumentErrorClass | None = None
+    reason_code: str | None = None
 
     @property
     def succeeded(self) -> bool:
