@@ -341,6 +341,19 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:disclosure_identity",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #12(重要開示の速報の今の動作の固定): 検知の窓の起点(JST の暦日 - 7 日)と
+    # 開示日時の行(JST の表示)を、UTC と JST で暦日が違う時刻・月またぎ・年またぎ・閏日の
+    # literal で固定する。T3 = 時刻由来の値(now → JST の暦日 → since、公開日時 → JST の表示)で
+    # 問い合わせと本文が変わる consumer(disclosure_check_service・line_notification_service。
+    # src は変えていない)。T4 = 固定の日時と literal の期待値を新規に導入した。wall clock・
+    # freezegun は使わない(handler の `dt.datetime.now` は固定の時刻へ差し替える)。可変の
+    # module-level state を持たないため、cohort の相手はいない(SOLO。先例 旧#926 / 旧#603)。
+    _Entry(
+        module="tests/unit/test_issue_12_disclosure_alert_characterization.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:disclosure_alert_characterization",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -359,6 +372,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_52_session_aware_future_date.py",
         "tests/unit/test_issue_143_test_clock_determinism.py",
         "tests/unit/test_issue_15_disclosure_identity.py",
+        "tests/unit/test_issue_12_disclosure_alert_characterization.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
