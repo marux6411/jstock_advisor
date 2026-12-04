@@ -485,6 +485,74 @@ def test_cache_with_failures_serializes_them(tmp_path: Path, edinet: _Edinet) ->
     assert EdinetDisclosureCache.model_validate_json(saved.model_dump_json()) == saved
 
 
+# --- 独立レビューの O1 (a)(b)(c) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "kept"),
+    [
+        (dt.timedelta(days=60), True),
+        (dt.timedelta(days=60, seconds=1), False),
+    ],
+    ids=["exactly_60_days_kept", "after_60_days_removed"],
+)
+def test_unretrievable_record_is_removed_after_60_days(
+    tmp_path: Path, edinet: _Edinet, elapsed: dt.timedelta, kept: bool
+) -> None:
+    """(a) 確定の記録は、確定から 60 日を過ぎたら消す(60 日ちょうどでは残す)。"""
+    edinet.add_document(_DOC)
+    edinet.documents[_DOC] = (b"%PDF-1.7 fake", "application/pdf")
+    _scan(tmp_path)
+    confirmed = _saved(tmp_path)
+    assert confirmed is not None
+    assert [f.doc_id for f in confirmed.document_failures] == [_DOC]
+
+    _scan(tmp_path, _NOW + elapsed)
+
+    later = _saved(tmp_path)
+    assert later is not None
+    assert ([f.doc_id for f in later.document_failures] == [_DOC]) is kept
+
+
+def test_document_fetched_after_pending_is_removed_from_failures(
+    tmp_path: Path, edinet: _Edinet
+) -> None:
+    """(b) 保留の後に取得できた書類は、記録され、失敗の記録から外れる。"""
+    edinet.add_document(_DOC)
+    edinet.documents[_DOC] = (_json({"metadata": {"status": "404"}}), "application/json")
+    first = _scan(tmp_path)
+    assert first.complete is False
+    pending = _saved(tmp_path)
+    assert pending is not None
+    assert [(f.doc_id, f.state.value) for f in pending.document_failures] == [(_DOC, "PENDING")]
+
+    edinet.documents[_DOC] = (_GOOD_ZIP, "application/octet-stream")
+    second = _scan(tmp_path, _NOW + dt.timedelta(hours=2))
+
+    assert second.complete is True
+    saved = _saved(tmp_path)
+    assert saved is not None
+    assert [r.doc_id for r in saved.records] == [_DOC]
+    assert saved.document_failures == []
+    assert "document_failures" not in json.loads(saved.model_dump_json())
+
+
+def test_day_with_pdf_confirmed_document_completes_and_advances(
+    tmp_path: Path, edinet: _Edinet
+) -> None:
+    """(c) PDF で確定した書類の日は完了になり、走査済みの末尾が今日まで進む。"""
+    edinet.add_document(_DOC)
+    edinet.documents[_DOC] = (b"%PDF-1.7 fake", "application/pdf")
+
+    result = _scan(tmp_path)
+
+    assert result.complete is True
+    saved = _saved(tmp_path)
+    assert saved is not None
+    # 走査の範囲は 11/30〜12/2(JST)。確定した 12/1 で止まらず、12/2 まで進む。
+    assert saved.newest_scanned_date == "2026-12-02"
+
+
 # --- 配当の取得は変わらない --------------------------------------------------------------------
 
 
