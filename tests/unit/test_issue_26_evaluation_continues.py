@@ -320,6 +320,80 @@ def test_handler_does_not_raise_without_failures(handler_calls: dict[str, Any]) 
     assert result["audit_persisted"] is True
 
 
+@pytest.mark.parametrize("price", [Decimal("0"), Decimal("-1")])
+def test_handler_succeeds_when_only_invalid_base_price_recommendations_are_skipped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    price: Decimal,
+) -> None:
+    """推奨時点の株価が 0 以下の推奨だけの run では、handler は例外を出さず成功する。
+
+    独立レビューの O1 (a)(c)。USER 決定(この飛ばしは LINE で知らせない)の担保:
+    例外を出すと Errors alarm → 異常通知になるため、成功で終わり、HANDLED_FAILURE も
+    出さないことを固定する。0 と負の値の両方で確かめる。
+    """
+    recommendations = RecommendationRepository(store_dir=tmp_path)
+    recommendations.save(_rec("rec-invalid-a", _OLDER, price_at_recommendation=price))
+    recommendations.save(_rec("rec-invalid-b", _NEWER, price_at_recommendation=price))
+    built: list[RecommendationEvaluationService] = []
+    notified: list[tuple[Any, ...]] = []
+
+    def _real_service(**kwargs: Any) -> RecommendationEvaluationService:
+        service = RecommendationEvaluationService(
+            market_data_provider=MockMarketDataProvider(now=_NOW),
+            config=kwargs["config"],
+            business_calendar=kwargs["business_calendar"],
+            recommendation_repository=recommendations,
+            evaluation_repository=EvaluationResultRepository(store_dir=tmp_path),
+        )
+        built.append(service)
+        return service
+
+    monkeypatch.setattr(
+        evaluation_handler,
+        "build_real_provider_bundle",
+        lambda *_a, **_k: SimpleNamespace(market_data=object()),
+    )
+    monkeypatch.setattr(evaluation_handler, "RecommendationEvaluationService", _real_service)
+    monkeypatch.setattr(evaluation_handler, "record_run_summary", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        evaluation_handler,
+        "_notify_handled_failure_safely",
+        lambda *args, **_k: notified.append(args),
+    )
+
+    result = evaluation_handler.handler({}, None)
+
+    assert built, "実際の service を通っていない"
+    assert result["skipped_due_to_data_error"] >= 2
+    assert result["evaluated"] == 0
+    assert notified == [], "飛ばしで HANDLED_FAILURE を出している"
+
+
+def test_benchmark_failure_still_propagates_from_the_run(
+    tmp_path: Path, config: AppConfig, calendar: BusinessCalendar
+) -> None:
+    """ベンチマーク(TOPIX)の取得の失敗も、元の例外のまま run の外へ出る(#59 の契約)。
+
+    独立レビューの O1 (b)。推奨1件の失敗として受け止めると、障害中に推奨ごとに
+    取得を繰り返し、失敗が「評価できなかった推奨」に紛れる。
+    """
+
+    class _BenchmarkDown(_CountingMarketData):
+        def get_benchmark_price_history(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+            raise RuntimeError("benchmark is down")
+
+    service, recommendations, evaluations = _service(
+        tmp_path, config, calendar, _BenchmarkDown(_NOW)
+    )
+    recommendations.save(_rec("rec-a", _OLDER))
+    recommendations.save(_rec("rec-b", _NEWER))
+
+    with pytest.raises(RuntimeError, match="benchmark is down"):
+        _run(service)
+    assert evaluations.list_all() == []
+
+
 def test_failure_counts_are_not_summary_fields() -> None:
     """件数は outcome に置き、summary(全項目を監査の記録へ残す契約。#113)には足さない。
 
