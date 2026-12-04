@@ -365,7 +365,8 @@ _REGISTRY: tuple[_Entry, ...] = (
         triggers=("T3", "T4"),
         cohort="SOLO:edinet_document_failures",
         wall_clock_policy=_FORBIDDEN,
-    ),    # Issue #21(重要開示のキーワードを 2000 文字で切る前の全文から検知する): 語彙が変わった
+    ),
+    # Issue #21(重要開示のキーワードを 2000 文字で切る前の全文から検知する): 語彙が変わった
     # 記録を提出日が 30 日以内なら作り直し、90 日より前の記録を消す。T3 = 時刻由来の値
     # (now → JST の評価日 → 30 日・90 日の境界)で、作り直す記録と残す記録が変わる consumer
     # (disclosure_finder)。T4 = 固定の日時と literal の期待値(30・31 日前、90・91 日前)を

@@ -404,3 +404,69 @@ def test_rebuild_is_limited_to_10_per_run(tmp_path: Path) -> None:
 
     assert first == 10
     assert len(source.download_calls) == 12, "残りが次の実行で作り直されていない"
+
+
+# --- 独立レビューの O1 (a)〜(d) ----------
+
+
+def test_real_bundle_passes_risk_vocabulary_to_disclosure_provider() -> None:
+    """(a) 本番の構築(provider_factory)が、語彙を provider に渡す。
+
+    渡さないと、本番では抜粋が作られず、この修正が全く効かない。
+    """
+    from jstock_advisor.services.provider_factory import build_real_provider_bundle
+
+    bundle = build_real_provider_bundle(_NOW, _CONFIG)
+
+    provider = bundle.disclosure
+    assert isinstance(provider, EdinetYfinanceDisclosureProvider)
+    vocabulary = provider._risk_vocabulary  # noqa: SLF001
+    assert vocabulary == disclosure_risk_vocabulary(_CONFIG)
+    assert vocabulary is not None
+    assert "第三者委員会" in vocabulary and "不正の事実" in vocabulary
+
+
+def test_word_straddling_the_2000_char_boundary_is_found() -> None:
+    """(b) 2000 文字の境目をまたぐ語(概要の中で切れて見つからない語)も抜粋に入る。"""
+    word = "第三者委員会"
+    text = _long_text(word + "を設置しました。", head_length=2000 - 3)
+    assert text[:2000].endswith(word[:3]), "前提: 語の前半だけが概要に入る"
+    assert word not in text[:2000]
+
+    excerpts = build_beyond_limit_excerpts(text, _VOCABULARY)
+
+    assert any(word in e for e in excerpts)
+
+
+def test_vocabulary_change_changes_hash_and_rebuilds(tmp_path: Path) -> None:
+    """(c) 語彙を変えると hash が変わり、30 日以内の記録を作り直す(USER 決定 2)。"""
+    old_vocabulary = tuple(w for w in _VOCABULARY if w != "上場廃止基準")
+    assert risk_vocabulary_hash(old_vocabulary) != risk_vocabulary_hash(_VOCABULARY)
+    assert risk_vocabulary_hash(tuple(reversed(_VOCABULARY))) == risk_vocabulary_hash(
+        _VOCABULARY
+    ), "hash が語の並びで変わる"
+    source = _Source()
+    source.add("S100FAKF", dt.date(2026, 12, 2), _long_text("上場廃止基準に抵触しました。"))
+    _scan(source, tmp_path, vocabulary=old_vocabulary)
+    before = _repo(tmp_path).get(_STOCK_CODE).records[0]  # type: ignore[union-attr]
+    assert before.beyond_limit_excerpts == [], "前提: 古い語彙には語が無い"
+
+    _scan(source, tmp_path, _NOW + dt.timedelta(hours=1), vocabulary=_VOCABULARY)
+
+    after = _repo(tmp_path).get(_STOCK_CODE).records[0]  # type: ignore[union-attr]
+    assert source.download_calls == ["S100FAKF", "S100FAKF"], "作り直しで取り直していない"
+    assert after.vocabulary_hash == risk_vocabulary_hash(_VOCABULARY)
+    assert any("上場廃止基準" in e for e in after.beyond_limit_excerpts)
+
+
+def test_new_record_gets_hash_and_is_not_downloaded_again(tmp_path: Path) -> None:
+    """(d) 新しい記録に今の語彙の hash を付け、次の実行で取り直さない。"""
+    source = _Source()
+    source.add("S100FAKG", dt.date(2026, 12, 2), _long_text("当社は第三者委員会を設置しました。"))
+
+    _scan(source, tmp_path)
+    record = _repo(tmp_path).get(_STOCK_CODE).records[0]  # type: ignore[union-attr]
+    _scan(source, tmp_path, _NOW + dt.timedelta(hours=1))
+
+    assert record.vocabulary_hash == risk_vocabulary_hash(_VOCABULARY)
+    assert source.download_calls == ["S100FAKG"], "hash のある記録を次の実行で取り直している"
