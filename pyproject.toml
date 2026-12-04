@@ -87,6 +87,7 @@ markers = [
   "cohort_solo_incident_notifier_handler_guard: 自動停止のLINE通知(1回だけ)の配線のsolo cohort(Issue #926 / #145)",
   "cohort_solo_allocation_inputs: 購入側Shadowの入力の組み立て(最終棚卸しの経過日数 = JSTの暦日の差の境界)のsolo cohort(Issue #603 / #145)",
   "cohort_solo_disclosure_identity: 重要開示の速報の識別(書類番号)とM0の再送の窓(JSTの評価日の境界)のsolo cohort(Issue #15 / #145)",
+  "cohort_solo_disclosure_alert_characterization: 重要開示の速報の今の動作の固定(窓の起点・開示日時の行のJSTの暦日の境界)のsolo cohort(Issue #12 / 旧#145)",
   "real_market_calendar: 市場休場日gate(_market_holiday)を実カレンダーで検証するテスト。既定は営業日扱い(Issue #440)",
 ]
 
