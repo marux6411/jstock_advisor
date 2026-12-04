@@ -60,6 +60,21 @@ _FAILURE_STAGE_AUDIT_PERSIST = "AUDIT_PERSIST"
 _REASON_CODE_AUDIT_PERSIST_FAILED = "EVALUATION_AUDIT_PERSIST_FAILED"
 
 
+class EvaluationRunPartialFailureError(RuntimeError):
+    """Issue #26: 推奨1件以上で予期しない例外が出た run を、Lambda の失敗として表す。
+
+    ほかの推奨の評価・監査の記録が済んだ後に出す。本文は件数だけ(銘柄・識別子・
+    例外の本文を含めない。個々の推奨の識別子は service の WARNING ログにある)。
+    """
+
+    def __init__(self, failure_count: int) -> None:
+        super().__init__(
+            f"evaluation run finished with {failure_count} unexpected per-recommendation "
+            "failure(s); other evaluations were saved"
+        )
+        self.failure_count = failure_count
+
+
 def _notify_handled_failure(
     failure_stage: str, reason_code: str, failure_count: int, now: dt.datetime
 ) -> None:
@@ -139,7 +154,7 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         "due_horizons=%d already_evaluated=%d pending_horizons=%d "
         "pending_recommendations=%d backlog_remaining=%d "
         "budget_exhausted=%s recommendations_scanned=%d missing=%d "
-        "provider_calls=%d duration_ms=%d",
+        "provider_calls=%d duration_ms=%d unexpected_failures=%d invalid_base_prices=%d",
         summary.evaluated_count,
         summary.business_evaluated_count,
         summary.calendar_evaluated_count,
@@ -154,6 +169,8 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         summary.missing_recommendation_count,
         summary.provider_call_count,
         summary.duration_ms,
+        outcome.unexpected_failure_count,
+        outcome.invalid_base_price_count,
     )
     if summary.backlog_remaining > 0:
         # backlog recovery中であることを明示する(catch-up期間中のweekly-reviewは
@@ -196,6 +213,16 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
             1,
             now,
         )
+
+    # Issue #26: 推奨1件ごとの予期しない例外は、service が受け止めて残りの評価を続ける。
+    # 握ったままにすると Lambda が成功になり、Errors alarm(→ 異常通知)が見えなくなる。
+    # そこで、ほかの評価の保存と監査の記録を済ませた**後**に例外を出し、Lambda を失敗にする。
+    # 非同期の再試行は、開始時の索引と条件付き insert で評価済みを飛ばすため、保存・週次の
+    # 集計の加算は増えず、失敗した推奨だけが再び試される。
+    # 推奨時点の株価が0以下で飛ばした推奨(invalid_base_price_count)では例外を出さない
+    # (原因はデータで、LINE では知らせない。USER 決定。ログと件数で見えるようにする)。
+    if outcome.unexpected_failure_count > 0:
+        raise EvaluationRunPartialFailureError(outcome.unexpected_failure_count)
 
     return {
         # 既存の戻り値キーは維持する(呼び出し側・ログ解析の互換性のため)。

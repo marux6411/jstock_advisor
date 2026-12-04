@@ -194,6 +194,29 @@ class EvaluationRunOutcome:
     # Issue #113で追加。既存の呼び出し側(CLI・テスト)は上2つだけを参照するため、
     # 既定値付きで後方互換を保つ。
     summary: EvaluationRunSummary = field(default_factory=EvaluationRunSummary)
+    # Issue #26: 予期しない例外で評価を止めた推奨の数(推奨1件ごとに数える)。例外が出ても
+    # 残りの推奨の評価は続ける。0 でなければ evaluation_handler が run の最後(監査の記録の
+    # 後)に例外を出し、Errors alarm を保つ。
+    # ★ `EvaluationRunSummary` ではなくここに置く: summary は「全項目を監査の記録へ残す」
+    # 契約(#113。tests/unit/test_evaluation_run_audit.py)を持ち、監査の記録は変えない
+    # (MANAGER の判断)ため。
+    unexpected_failure_count: int = 0
+    # Issue #26: 推奨時点の株価が 0 以下で、評価できずに飛ばした推奨の数(推奨1件ごと)。
+    # 保存しないため翌日以降も対象になり、毎回数える(上限を設けない。MANAGER の判断)。
+    invalid_base_price_count: int = 0
+
+
+class _MarketDataFetchError(Exception):
+    """Issue #26: 株価の取得の失敗を、推奨1件に固有の例外と見分けるための内部の包み。
+
+    `_run()` は推奨1件ごとの例外を受け止めて評価を続けるが、株価の取得の失敗
+    (provider の障害)は受け止めず、元の例外のまま run から外へ伝える
+    (Issue #59 Phase B2 の契約)。この型は service の外へ出ない。
+    """
+
+    def __init__(self, original: Exception) -> None:
+        super().__init__(type(original).__name__)
+        self.original = original
 
 
 @dataclass
@@ -208,6 +231,8 @@ class _RunAccumulator:
     calendar_skipped: int = 0
     concurrent_conflicts: int = 0
     aggregate_commit_failures: int = 0
+    unexpected_failures: int = 0
+    invalid_base_prices: int = 0
 
 
 @dataclass(frozen=True)
@@ -430,7 +455,30 @@ class RecommendationEvaluationService:
                     # Phase 1とPhase 2の間に削除された等。取得失敗と区別して記録する。
                     missing += 1
                     continue
-                self._evaluate_pending_work(work, recommendation, now, index, market_data, acc)
+                # Issue #26: 推奨1件の予期しない例外で run 全体を止めない(以前は、古い順に
+                # 処理する先頭の1件が毎回例外を出し、その後ろの推奨が毎日評価されなかった)。
+                # 例外の前に保存できたホライズンは保存済みのまま残り、残りは翌日に再試行される
+                # (保存は1件ごとの条件付き insert で、途中の状態は無い)。件数は summary に
+                # 残し、evaluation_handler が run の最後に例外へ戻す(Errors alarm を保つ)。
+                # ★ 株価の取得の失敗(provider の障害)は受け止めず、今までどおり run から外へ
+                # 伝える(Issue #59 Phase B2 の契約。「データ無し」へ潰さない・障害中に推奨ごとに
+                # provider を叩き続けない)。受け止めるのは、それ以外の推奨1件に固有の例外だけ。
+                try:
+                    self._evaluate_pending_work(
+                        work, recommendation, now, index, market_data, acc
+                    )
+                except _MarketDataFetchError as failure:
+                    raise failure.original from None
+                except Exception as exc:  # noqa: BLE001 - 1件の失敗で残りの評価を止めない
+                    acc.unexpected_failures += 1
+                    # 推奨の識別子(uuid。銘柄コードを含まない)と例外の型名だけを出す。
+                    # 例外の本文は出さない(銘柄・金額を含みうるため)。
+                    logger.warning(
+                        "evaluation failed for one recommendation; continuing "
+                        "recommendation_id=%s exception=%s",
+                        recommendation.recommendation_id,
+                        type(exc).__name__,
+                    )
                 processed += 1
                 if processed % _PROGRESS_LOG_INTERVAL == 0:
                     logger.info(
@@ -467,7 +515,11 @@ class RecommendationEvaluationService:
             duration_ms=int((time.monotonic() - started_at) * 1000),
         )
         return EvaluationRunOutcome(
-            evaluated=acc.evaluated, skipped_due_to_data_error=acc.skipped, summary=summary
+            evaluated=acc.evaluated,
+            skipped_due_to_data_error=acc.skipped,
+            summary=summary,
+            unexpected_failure_count=acc.unexpected_failures,
+            invalid_base_price_count=acc.invalid_base_prices,
         )
 
     def _collect_pending_work(
@@ -541,6 +593,9 @@ class RecommendationEvaluationService:
         # UTC暦日のまま(v1は【意図的に変更しない】。Issue #23参照)。
         # 「営業日評価はUTC暦日、暦日評価はJST暦日」という非対称はv1のみに残り、
         # v2では両軸ともJST暦日に揃う。
+        if recommendation.price_at_recommendation <= 0:
+            self._skip_invalid_base_price(work, recommendation, acc)
+            return
         start_date, semantics_version = resolve_business_day_zero(recommendation.recommended_at)
         for horizon, evaluation_date in work.business_horizons:
             result = self._evaluate_one(
@@ -619,6 +674,30 @@ class RecommendationEvaluationService:
         index.record_calendar_horizon(recommendation.recommendation_id, horizon_days)
         acc.evaluated.append(result)
         acc.calendar_evaluated += 1
+
+    @staticmethod
+    def _skip_invalid_base_price(
+        work: _PendingWork, recommendation: Recommendation, acc: _RunAccumulator
+    ) -> None:
+        """Issue #26: 推奨時点の株価が0以下の推奨は、評価の基準が無いので評価しない。
+
+        株価の取得(外部の呼出し)の前に判定する。期日を迎えた未評価のホライズンごとに
+        既存の「飛ばした」一覧へ理由付きで載せ、推奨1件につき`invalid_base_prices`を1増やす。
+        保存しないため、翌日以降も対象になる(上限を設けない。MANAGER の判断)。
+        LINE では知らせない(USER 決定)。WARNING には推奨の識別子だけを出す。
+        """
+        reason = "推奨時点の株価が0以下のため評価できません"
+        for horizon, _evaluation_date in work.business_horizons:
+            acc.skipped.append((recommendation.stock_code, horizon, reason))
+            acc.business_skipped += 1
+        if work.calendar_horizon is not None:
+            acc.skipped.append((recommendation.stock_code, work.calendar_horizon[0], reason))
+            acc.calendar_skipped += 1
+        acc.invalid_base_prices += 1
+        logger.warning(
+            "evaluation recommendation price not positive; skipped recommendation_id=%s",
+            recommendation.recommendation_id,
+        )
 
     def _insert_calendar_result(
         self,
@@ -760,9 +839,12 @@ class RecommendationEvaluationService:
         # JST暦日)に応じて算出済みの値をそのまま渡す。ここでrecommended_atから
         # 独自に日付を導出しない(呼び出し側ごとに基準が異なるタイムゾーンバグを防ぐ)。
         start = evaluation_start_date
-        history = market_data.get_price_history(
-            recommendation.stock_code, start, evaluation_date
-        )
+        try:
+            history = market_data.get_price_history(
+                recommendation.stock_code, start, evaluation_date
+            )
+        except Exception as exc:
+            raise _MarketDataFetchError(exc) from exc
         evaluation_bar = (
             None if history is None else _latest_bar_on_or_before(history.bars, evaluation_date)
         )
@@ -793,9 +875,18 @@ class RecommendationEvaluationService:
 
         buy_price_based_return_pct = None
         if recommendation.buy_prices is not None and recommendation.buy_prices.standard is not None:
-            buy_price_based_return_pct = _return_pct(
-                recommendation.buy_prices.standard.price, price_at_evaluation
-            )
+            standard_price = recommendation.buy_prices.standard.price
+            if standard_price > 0:
+                buy_price_based_return_pct = _return_pct(standard_price, price_at_evaluation)
+            else:
+                # Issue #26: 標準買付価格が0以下の推奨(2026-11-04以降、この1件の
+                # DivisionByZeroで評価の run が毎日止まっていた)。この項目だけ None
+                # (買付価格の無い推奨と同じ形)にし、評価の記録はほかの値で保存する。
+                logger.warning(
+                    "evaluation buy price base not positive; buy_price_based_return_pct "
+                    "omitted recommendation_id=%s",
+                    recommendation.recommendation_id,
+                )
 
         benchmark_return_pct, excess_return_pct = self._compute_benchmark_returns(
             start, evaluation_date, price_return_pct, market_data
@@ -924,9 +1015,12 @@ class RecommendationEvaluationService:
         price_return_pct: float,
         market_data: RunScopedMarketDataCache,
     ) -> tuple[float | None, float | None]:
-        benchmark_history: PriceHistory | None = market_data.get_benchmark_price_history(
-            self._benchmark_symbol, start, evaluation_date
-        )
+        try:
+            benchmark_history: PriceHistory | None = market_data.get_benchmark_price_history(
+                self._benchmark_symbol, start, evaluation_date
+            )
+        except Exception as exc:
+            raise _MarketDataFetchError(exc) from exc
         if benchmark_history is None:
             return None, None
         start_bar = _latest_bar_on_or_before(benchmark_history.bars, start)

@@ -62,7 +62,10 @@ def run_due_evaluations(
     )
     all_evaluated = outcome.evaluated
     all_skipped = outcome.skipped_due_to_data_error
-    if not all_evaluated and not all_skipped:
+    # Issue #26: 推奨1件の予期しない例外は service が受け止め、残りの評価を続ける。
+    # その件数を最後に表示し、1件以上なら終了コード1にする(失敗が外から分かる)。
+    unexpected_failures = outcome.unexpected_failure_count
+    if not all_evaluated and not all_skipped and unexpected_failures == 0:
         typer.echo("評価期限を迎えた推奨はありませんでした。")
         return
 
@@ -76,6 +79,10 @@ def run_due_evaluations(
 
     for stock_code, horizon, reason in all_skipped:
         typer.echo(f"[DATA_ERROR] {stock_code} horizon={horizon}: {reason}")
+
+    if unexpected_failures > 0:
+        typer.echo(f"予期しない失敗: {unexpected_failures}件(推奨の識別子はログの WARNING を参照)")
+        raise typer.Exit(code=1)
 
 
 @app.command("list")
