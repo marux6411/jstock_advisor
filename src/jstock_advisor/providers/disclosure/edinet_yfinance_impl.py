@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 
 import yfinance as yf
 
@@ -24,6 +25,7 @@ from jstock_advisor.domain.entities.enums import SourceType
 from jstock_advisor.infrastructure.edinet.disclosure_finder import (
     EdinetDisclosureCacheRepository,
     find_extraordinary_reports,
+    summary_with_beyond_limit_excerpts,
 )
 from jstock_advisor.infrastructure.edinet.document_list_cache import EdinetDocumentSource
 from jstock_advisor.infrastructure.edinet.types import EdinetFailureReason
@@ -57,13 +59,24 @@ class EdinetYfinanceDisclosureProvider:
         document_source: EdinetDocumentSource | None = None,
         cache_repository: EdinetDisclosureCacheRepository | None = None,
         now: dt.datetime | None = None,
+        risk_vocabulary: Sequence[str] | None = None,
     ) -> None:
         self._source = document_source or EdinetDocumentSource()
         self._cache_repo = cache_repository or EdinetDisclosureCacheRepository()
         self._now = now or dt.datetime.now(dt.UTC)
+        # Issue #21: 重要開示の検知の語(速報のキーワードと確認語の和)。finder は概要を
+        # 2000 文字で切る前の全文から、この語を含む部分の抜粋を作る。None なら今の動作
+        # (抜粋を作らない)。
+        self._risk_vocabulary = tuple(risk_vocabulary) if risk_vocabulary is not None else None
 
     def get_disclosures(self, stock_code: str, since: dt.date) -> DisclosureQueryResult:
-        scan = find_extraordinary_reports(self._source, self._cache_repo, stock_code, self._now)
+        scan = find_extraordinary_reports(
+            self._source,
+            self._cache_repo,
+            stock_code,
+            self._now,
+            risk_vocabulary=self._risk_vocabulary,
+        )
         if not scan.complete or scan.cache is None:
             # 今回の実行で対象範囲を最後まで取得できていない。過去の走査結果が
             # cacheに残っていても「開示なし」とは言えないため、取得不能として返す
@@ -88,7 +101,11 @@ class EdinetYfinanceDisclosureProvider:
                     ),
                     title="臨時報告書",
                     category="臨時報告書",
-                    summary=record.summary,
+                    # Issue #21: 2000 文字より後の抜粋を、概要の**後ろ**に足す。読む側
+                    # (速報・判定)は概要の全体からキーワードを探すので、切る前の文に
+                    # あった語も見つかる。速報の本文の「概要」の行は先頭 300 文字だけを
+                    # 出すため、抜粋は本文に現れない(本文は変わらない)。
+                    summary=summary_with_beyond_limit_excerpts(record),
                     url=None,
                     source=source,
                     # Issue #15: 書類番号は書類ごとに一意(訂正も別の番号)。

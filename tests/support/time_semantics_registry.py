@@ -366,6 +366,18 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:edinet_document_failures",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #21(重要開示のキーワードを 2000 文字で切る前の全文から検知する): 語彙が変わった
+    # 記録を提出日が 30 日以内なら作り直し、90 日より前の記録を消す。T3 = 時刻由来の値
+    # (now → JST の評価日 → 30 日・90 日の境界)で、作り直す記録と残す記録が変わる consumer
+    # (disclosure_finder)。T4 = 固定の日時と literal の期待値(30・31 日前、90・91 日前)を
+    # 新規に導入した。wall clock・freezegun は使わない(finder の `now` は引数で渡す)。可変の
+    # module-level state を持たないため、cohort の相手はいない(SOLO。先例 #19 / #15)。
+    _Entry(
+        module="tests/unit/test_issue_21_beyond_limit_excerpts.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:beyond_limit_excerpts",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -386,6 +398,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_15_disclosure_identity.py",
         "tests/unit/test_issue_12_disclosure_alert_characterization.py",
         "tests/unit/test_issue_19_edinet_document_failures.py",
+        "tests/unit/test_issue_21_beyond_limit_excerpts.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

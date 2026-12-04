@@ -10,7 +10,9 @@ document_finder.py(有価証券報告書・半期報告書向け)とは異なり
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -55,6 +57,22 @@ _CONTENT_REASONS_UNRETRIEVABLE = frozenset(
     {"NO_MAIN_CSV", "CSV_UNREADABLE", _REASON_NO_TARGET_TEXT}
 )
 
+# Issue #21: 2000 文字より後の「検知の語を含む部分の抜粋」(設計 1 節の案 C)。
+_EXCERPT_LENGTH = 80  # 1 語の抜粋の長さ(語の前 30 文字 + 語 + 残り)
+_EXCERPT_CHARS_BEFORE_WORD = 30
+_EXCERPTS_TOTAL_LIMIT = 1400  # 1 書類の抜粋の合計の上限(17 語 × 80 文字を超えない)
+_EXCERPT_JOINER = "…"
+_SUMMARY_EXCERPT_SEPARATOR = " … "
+# Issue #21: 語彙を変えたとき、作り直す記録の提出日の範囲(読む側の最も長い期間)と、
+# 1 回の実行で作り直す数の上限(残りは次の実行で行う)。
+_REBUILD_LOOKBACK = dt.timedelta(days=30)
+_REBUILD_LIMIT_PER_RUN = 10
+# Issue #21(MANAGER の確認): 提出日が 90 日より前の記録は保存の時に消す。読む側は
+# 30 日より前を読まず、初回の遡りは 60 日のため、結果は変わらない。
+_RECORD_RETENTION = dt.timedelta(days=90)
+# Issue #21: 1 銘柄の cache の大きさの安全の上限(DynamoDB の 1 項目 400KB より小さく)。
+_CACHE_SIZE_GUARD_BYTES = 300_000
+
 
 class EdinetDisclosureRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -62,6 +80,27 @@ class EdinetDisclosureRecord(BaseModel):
     doc_id: str
     submit_date: dt.date
     summary: str
+    # Issue #21: 概要(先頭 2000 文字)より後で、検知の語を含む部分の抜粋(語ごとに 1 か所)。
+    beyond_limit_excerpts: list[str] = []
+    # Issue #21: 抜粋を作った時点の語彙の hash。今の語彙と違えば、提出日が 30 日以内なら
+    # 作り直す。None は「語彙で調べていない」(以前の記録)。
+    vocabulary_hash: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_issue_21_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        """Issue #21: 抜粋が空・hash が None のときは、保存の JSON にキーを出さない。
+
+        語彙を渡さない呼出し(以前と同じ動作)の記録は、以前のコードと同じ形のまま保存する
+        (以前のコードは `extra="forbid"` のため、これらのキーを持つ記録を読めない)。
+        """
+        data: dict[str, Any] = handler(self)
+        if not self.beyond_limit_excerpts:
+            data.pop("beyond_limit_excerpts", None)
+        if self.vocabulary_hash is None:
+            data.pop("vocabulary_hash", None)
+        return data
 
 
 class EdinetDocumentFailureState(StrEnum):
@@ -170,6 +209,14 @@ def _extract_reason_summary_with_reason(zip_bytes: bytes) -> tuple[str | None, s
     理由は csv_parser の `BROKEN_ZIP` / `NO_MAIN_CSV` / `CSV_UNREADABLE` か、
     `NO_TARGET_TEXT`(本文 CSV はあるが、対象のテキストブロックが無い)。
     """
+    text, reason = _extract_reason_text_with_reason(zip_bytes)
+    if text is None:
+        return None, reason
+    return text[:_MAX_SUMMARY_LENGTH], None
+
+
+def _extract_reason_text_with_reason(zip_bytes: bytes) -> tuple[str | None, str | None]:
+    """Issue #21: 切る前の全文と、取り出せなかった理由を返す(理由は上と同じ)。"""
     rows, reason = read_main_document_rows(zip_bytes)
     if rows is None:
         return None, reason
@@ -183,7 +230,80 @@ def _extract_reason_summary_with_reason(zip_bytes: bytes) -> tuple[str | None, s
     ]
     if not text_blocks:
         return None, _REASON_NO_TARGET_TEXT
-    return " ".join(text_blocks)[:_MAX_SUMMARY_LENGTH], None
+    return " ".join(text_blocks), None
+
+
+def risk_vocabulary_hash(vocabulary: Sequence[str]) -> str:
+    """Issue #21: 語彙の hash(並びと重複によらない)。記録ごとに持ち、語彙の変更を見つける。"""
+    joined = "\n".join(sorted(set(vocabulary)))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def build_beyond_limit_excerpts(full_text: str, vocabulary: Sequence[str]) -> list[str]:
+    """Issue #21: 概要(先頭 2000 文字)より後で、語彙の語を含む部分の抜粋を作る。
+
+    - 語ごとに、概要に収まりきらない最初の出現(語の末尾が 2000 文字を超えるもの)を探す。
+    - 出現の前 30 文字から 80 文字を取る。重なる・接する抜粋はつなぐ。出現の順に並べる。
+    - 合計は 1,400 文字まで(超えた分は切る)。全文が 2000 文字以下なら空。
+    """
+    if len(full_text) <= _MAX_SUMMARY_LENGTH:
+        return []
+    spans: list[tuple[int, int]] = []
+    for word in dict.fromkeys(w for w in vocabulary if w):
+        position = full_text.find(word, max(_MAX_SUMMARY_LENGTH - len(word) + 1, 0))
+        if position < 0:
+            continue
+        start = max(position - _EXCERPT_CHARS_BEFORE_WORD, 0)
+        end = min(max(start + _EXCERPT_LENGTH, position + len(word)), len(full_text))
+        spans.append((start, end))
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    excerpts: list[str] = []
+    remaining = _EXCERPTS_TOTAL_LIMIT
+    for start, end in merged:
+        if remaining <= 0:
+            break
+        piece = full_text[start:end][:remaining]
+        excerpts.append(piece)
+        remaining -= len(piece)
+    return excerpts
+
+
+def summary_with_beyond_limit_excerpts(record: EdinetDisclosureRecord) -> str:
+    """Issue #21: 概要の**後ろ**に抜粋を足した文(抜粋が無ければ概要のまま)。
+
+    provider が `Disclosure.summary` にする。読む側は概要の全体から語を探すので、2000 文字
+    より後の語も見つかる。速報の本文の「概要」の行は先頭 300 文字だけで、抜粋は出ない。
+    """
+    if not record.beyond_limit_excerpts:
+        return record.summary
+    return (
+        record.summary
+        + _SUMMARY_EXCERPT_SEPARATOR
+        + _EXCERPT_JOINER.join(record.beyond_limit_excerpts)
+    )
+
+
+def _new_record(
+    doc_id: str,
+    submit_date: dt.date,
+    full_text: str,
+    vocabulary: Sequence[str] | None,
+    vocabulary_hash: str | None,
+) -> EdinetDisclosureRecord:
+    return EdinetDisclosureRecord(
+        doc_id=doc_id,
+        submit_date=submit_date,
+        summary=full_text[:_MAX_SUMMARY_LENGTH],
+        beyond_limit_excerpts=(
+            build_beyond_limit_excerpts(full_text, vocabulary) if vocabulary is not None else []
+        ),
+        vocabulary_hash=vocabulary_hash,
+    )
 
 
 def find_extraordinary_reports(
@@ -192,8 +312,13 @@ def find_extraordinary_reports(
     stock_code: str,
     now: dt.datetime,
     initial_lookback_days: int = _DEFAULT_INITIAL_LOOKBACK_DAYS,
+    risk_vocabulary: Sequence[str] | None = None,
 ) -> ExtraordinaryReportScanResult:
     """対象銘柄の臨時報告書・訂正臨時報告書をキャッシュ込みで検索する。
+
+    Issue #21: `risk_vocabulary`(重要開示の検知の語)を渡すと、概要(先頭 2000 文字)より
+    後で語を含む部分の抜粋を記録に持たせる。語彙が変わった記録は、提出日が 30 日以内なら
+    作り直す(1 回 10 件まで)。None なら以前と同じ動作(抜粋を作らない)。
 
     戻り値は走査結果(cache + この実行で最後まで取得できたか)。EDINETが設定されて
     いない(APIキー未設定)場合や、走査範囲に取得失敗が1日でもあった場合は
@@ -221,6 +346,7 @@ def find_extraordinary_reports(
     sec_code = _sec_code5(stock_code)
     today = evaluation_date_jst(now)
     cache = cache_repo.get(stock_code)
+    current_hash = risk_vocabulary_hash(risk_vocabulary) if risk_vocabulary is not None else None
 
     records = list(cache.records) if cache else []
     known_doc_ids = {r.doc_id for r in records}
@@ -312,8 +438,8 @@ def find_extraordinary_reports(
                     )
                 continue
 
-            summary, content_reason = _extract_reason_summary_with_reason(download.payload)
-            if summary is None:
+            full_text, content_reason = _extract_reason_text_with_reason(download.payload)
+            if full_text is None:
                 reason = content_reason or _REASON_NO_TARGET_TEXT
                 if reason in _CONTENT_REASONS_UNRETRIEVABLE:
                     # 取得は成功したが、本文 CSV・対象の文が無い(不開示の書類など)。
@@ -331,9 +457,7 @@ def find_extraordinary_reports(
                 continue
 
             records.append(
-                EdinetDisclosureRecord(
-                    doc_id=entry.doc_id, submit_date=submit_date, summary=summary
-                )
+                _new_record(entry.doc_id, submit_date, full_text, risk_vocabulary, current_hash)
             )
             known_doc_ids.add(entry.doc_id)
             # 保留の後に取り込めた書類は、失敗の記録から外す。
@@ -347,6 +471,13 @@ def find_extraordinary_reports(
     complete = first_failure_reason is None
     newest_scanned = advance_newest_scanned(previous_newest, last_complete)
     document_failures = sorted(failures.values(), key=lambda f: (f.submit_date, f.doc_id))
+    if risk_vocabulary is not None and current_hash is not None:
+        records = _rebuild_for_vocabulary(
+            source, stock_code, records, risk_vocabulary, current_hash, today
+        )
+    # Issue #21: 提出日が 90 日より前の記録は消す(読む側は 30 日より前を読まない)。
+    records = [r for r in records if r.submit_date >= today - _RECORD_RETENTION]
+    records = _fit_cache_size(stock_code, records, document_failures)
     if newest_scanned is None:
         # 初回走査で1日も完了しなかった場合。走査済みの記録を作らない
         # (作ると、その範囲が二度と走査されないcache poisoningになる)。
@@ -458,3 +589,93 @@ def _hold_or_confirm(
         first_failed_at.isoformat(),
     )
     return False
+
+
+def _rebuild_for_vocabulary(
+    source: EdinetDocumentSource,
+    stock_code: str,
+    records: list[EdinetDisclosureRecord],
+    vocabulary: Sequence[str],
+    current_hash: str,
+    today: dt.date,
+) -> list[EdinetDisclosureRecord]:
+    """Issue #21: 語彙が今と違う記録のうち、提出日が 30 日以内のものを作り直す(USER 決定)。
+
+    ZIP を取り直して抜粋を作る。1 回の実行で 10 件まで(提出日の新しい順。残りは次の実行)。
+    取り直しに失敗した記録は今の記録を残し、WARNING を出す。その日を未完了にはしない
+    (新しい書類の取得ではなく、既にある記録の作り直しのため)。
+    """
+    candidates = sorted(
+        (
+            r
+            for r in records
+            if r.vocabulary_hash != current_hash and r.submit_date >= today - _REBUILD_LOOKBACK
+        ),
+        key=lambda r: (r.submit_date, r.doc_id),
+        reverse=True,
+    )[:_REBUILD_LIMIT_PER_RUN]
+    if not candidates:
+        return records
+    rebuilt: dict[str, EdinetDisclosureRecord] = {}
+    for record in candidates:
+        download = source.download_document_zip(record.doc_id)
+        full_text = None
+        if download.succeeded and download.payload is not None:
+            full_text, _reason = _extract_reason_text_with_reason(download.payload)
+        if full_text is None:
+            logger.warning(
+                "edinet disclosure rebuild failed stock_code=%s doc_id=%s "
+                "(kept the existing record without excerpts)",
+                stock_code,
+                record.doc_id,
+            )
+            continue
+        rebuilt[record.doc_id] = _new_record(
+            record.doc_id, record.submit_date, full_text, vocabulary, current_hash
+        )
+    return [rebuilt.get(r.doc_id, r) for r in records]
+
+
+def _fit_cache_size(
+    stock_code: str,
+    records: list[EdinetDisclosureRecord],
+    document_failures: list[EdinetDocumentFailure],
+) -> list[EdinetDisclosureRecord]:
+    """Issue #21: 保存の大きさが 300KB を超えるなら、古い記録の抜粋から外して WARNING を出す。
+
+    保存は止めない(止めると走査が進まなくなるため)。抜粋を外した記録は hash を残すので、
+    作り直しの対象にはならない(大きさが戻らないように)。
+    """
+
+    def size(items: list[EdinetDisclosureRecord]) -> int:
+        probe = EdinetDisclosureCache(
+            stock_code=stock_code,
+            records=items,
+            oldest_scanned_date="",
+            newest_scanned_date="",
+            updated_at=dt.datetime.min.replace(tzinfo=dt.UTC),
+            document_failures=document_failures,
+        )
+        return len(probe.model_dump_json().encode("utf-8"))
+
+    if size(records) <= _CACHE_SIZE_GUARD_BYTES:
+        return records
+    trimmed = list(records)
+    removed = 0
+    oldest_first = sorted(
+        range(len(trimmed)), key=lambda i: (trimmed[i].submit_date, trimmed[i].doc_id)
+    )
+    for index in oldest_first:
+        if not trimmed[index].beyond_limit_excerpts:
+            continue
+        trimmed[index] = trimmed[index].model_copy(update={"beyond_limit_excerpts": []})
+        removed += 1
+        if size(trimmed) <= _CACHE_SIZE_GUARD_BYTES:
+            break
+    logger.warning(
+        "edinet disclosure cache over size guard stock_code=%s removed_excerpts=%d "
+        "(oldest records first)",
+        stock_code,
+        removed,
+    )
+    return trimmed
