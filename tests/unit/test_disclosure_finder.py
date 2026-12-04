@@ -405,7 +405,10 @@ def test_no_cache_is_written_when_first_scan_completely_fails(tmp_path: Path) ->
 def test_missing_summary_after_successful_download_does_not_block_advance(
     tmp_path: Path,
 ) -> None:
-    """ダウンロードは成功したがテキストブロックが無い場合は未完了扱いにしない。"""
+    """ダウンロードは成功したがテキストブロックが無い場合は未完了扱いにしない。
+
+    Issue #19: 黙って捨てず、取得できない書類(理由 NO_TARGET_TEXT)として確定・記録する。
+    """
     repo = EdinetDisclosureCacheRepository(store_dir=tmp_path)
     source = FakeDocumentSource(
         {dt.date(2026, 8, 28): [_entry("DOC1", submit_date_time="2026-08-28 12:00")]},
@@ -417,6 +420,9 @@ def test_missing_summary_after_successful_download_does_not_block_advance(
     assert cache is not None
     assert cache.records == []
     assert cache.newest_scanned_date == "2026-08-31"
+    assert [(f.doc_id, f.reason, f.state.value) for f in cache.document_failures] == [
+        ("DOC1", "NO_TARGET_TEXT", "UNRETRIEVABLE")
+    ]
 
 
 # --- refresh windowの正本がEdinetDocumentSourceであること -------------------

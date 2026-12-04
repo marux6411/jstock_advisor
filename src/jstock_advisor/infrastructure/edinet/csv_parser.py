@@ -86,6 +86,37 @@ def extract_main_document_rows(zip_bytes: bytes) -> list[EdinetCsvRow] | None:
     return result
 
 
+#: Issue #19: `read_main_document_rows` が返す、本文 CSV を読めなかった理由。
+REASON_BROKEN_ZIP = "BROKEN_ZIP"
+REASON_NO_MAIN_CSV = "NO_MAIN_CSV"
+REASON_CSV_UNREADABLE = "CSV_UNREADABLE"
+
+
+def read_main_document_rows(
+    zip_bytes: bytes,
+) -> tuple[list[EdinetCsvRow] | None, str | None]:
+    """Issue #19: `extract_main_document_rows` と同じ読み方で、読めなかった理由も返す。
+
+    戻り値は (行, None) か (None, 理由)。理由は
+    `REASON_BROKEN_ZIP`(ZIP として読めない)/ `REASON_NO_MAIN_CSV`(本文 CSV が無い)/
+    `REASON_CSV_UNREADABLE`(文字コード・行数で読めない)。
+    `extract_main_document_rows` は配当の取得が使うため変えていない(結果は同じ)。
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        return None, REASON_BROKEN_ZIP
+    csv_names = [
+        n for n in zf.namelist() if n.startswith("XBRL_TO_CSV/jpcrp") and n.endswith(".csv")
+    ]
+    if not csv_names:
+        return None, REASON_NO_MAIN_CSV
+    rows = extract_main_document_rows(zip_bytes)
+    if rows is None:
+        return None, REASON_CSV_UNREADABLE
+    return rows, None
+
+
 def find_current_value(
     rows: list[EdinetCsvRow], element_name: str, prefer_consolidated: bool = True
 ) -> ExtractedValue | None:

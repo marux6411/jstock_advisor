@@ -354,6 +354,18 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:disclosure_alert_characterization",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #19(EDINET の書類取得の失敗を黙って捨てない): 書類に固有の失敗(保留)を、最初の
+    # 失敗から 24 時間以上たち、かつ 2 回以上失敗したときに確定する。T3 = 時刻由来の値
+    # (now - first_failed_at)で、確定・保留とその日の完了が変わる consumer(disclosure_finder。
+    # 走査の窓は JST の暦日)。T4 = 固定の日時(23 時間・24 時間・25 時間後)と literal の期待値を
+    # 新規に導入した。wall clock・freezegun は使わない(finder の `now` は引数で渡す)。可変の
+    # module-level state を持たないため、cohort の相手はいない(SOLO。先例 #15 / #12)。
+    _Entry(
+        module="tests/unit/test_issue_19_edinet_document_failures.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:edinet_document_failures",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -373,6 +385,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_143_test_clock_determinism.py",
         "tests/unit/test_issue_15_disclosure_identity.py",
         "tests/unit/test_issue_12_disclosure_alert_characterization.py",
+        "tests/unit/test_issue_19_edinet_document_failures.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
