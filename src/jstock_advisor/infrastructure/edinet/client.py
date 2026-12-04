@@ -133,9 +133,11 @@ class EdinetClient:
         except TimeoutError:
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "TIMEOUT", timeout=True)
         except urllib.error.HTTPError as exc:
-            # Issue #19: HTTP の 404 は書類に固有の失敗(保留)。ほかは一時的(今までどおり)。
-            if exc.code == 404:
-                return _download_failed(EdinetDocumentErrorClass.DOCUMENT_SPECIFIC, "HTTP_404")
+            # Issue #19: HTTP の状態コードのエラーは、404 を含めて一時的(今の動作と同じ。
+            # その日を未完了にして取り直し続ける)。404 を保留にすると、HTTP の 404 が一律に
+            # 返る障害で 24 時間後に確定して書類を失い、#19 の前より悪くなる(独立レビュー
+            # #19 issuecomment-7409441302 の (ii))。HTTP の 404 の扱いは #32 で決める。
+            # JSON の 404(HTTP 200)は、書類に固有の失敗(保留)のまま。
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, f"HTTP_{exc.code}")
         except (urllib.error.URLError, OSError):
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "NETWORK")
