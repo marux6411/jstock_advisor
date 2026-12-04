@@ -18,6 +18,7 @@ import datetime as dt
 from pathlib import Path
 
 from jstock_advisor.config.models import AppConfig
+from jstock_advisor.domain.screening.rules import MATERIAL_EVENT_KEYWORDS
 from jstock_advisor.infrastructure.edinet.disclosure_finder import EdinetDisclosureCacheRepository
 from jstock_advisor.infrastructure.edinet.document_finder import EdinetFilingCacheRepository
 from jstock_advisor.infrastructure.edinet.document_list_cache import EdinetDocumentSource
@@ -53,6 +54,17 @@ from jstock_advisor.providers.shareholder_benefit.local_registry_impl import (
 from jstock_advisor.providers.shareholder_benefit.mock_impl import MockShareholderBenefitProvider
 from jstock_advisor.services.corporate_action_service import CorporateActionService
 from jstock_advisor.services.provider_bundle import ProviderBundle
+
+
+def disclosure_risk_vocabulary(config: AppConfig) -> tuple[str, ...]:
+    """Issue #21: 臨時報告書の 2000 文字より後の抜粋を作る語(重複を除き、順は保つ)。
+
+    速報と判定が開示の概要から探す語の和 = 速報のキーワード
+    (`config/sell_rules.yaml` の `disclosure_risk_keywords`)と、重大事象の確認語
+    (`domain/screening/rules.py` の `MATERIAL_EVENT_KEYWORDS`)。保有を続ける根拠の語
+    (上方修正など)は入れない(#21 の範囲は重要開示のキーワード。設計 1 節)。
+    """
+    return tuple(dict.fromkeys([*config.sell.disclosure_risk_keywords, *MATERIAL_EVENT_KEYWORDS]))
 
 
 def build_mock_provider_bundle(now: dt.datetime) -> ProviderBundle:
@@ -113,6 +125,8 @@ def build_real_provider_bundle(now: dt.datetime, config: AppConfig) -> ProviderB
             document_source=edinet_document_source,
             cache_repository=EdinetDisclosureCacheRepository(),
             now=now,
+            # Issue #21: 2000 文字より後の抜粋を作る語(速報のキーワードと確認語の和)。
+            risk_vocabulary=disclosure_risk_vocabulary(config),
         ),
         corporate_action=corporate_action,
     )

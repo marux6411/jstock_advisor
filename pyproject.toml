@@ -89,6 +89,7 @@ markers = [
   "cohort_solo_disclosure_identity: 重要開示の速報の識別(書類番号)とM0の再送の窓(JSTの評価日の境界)のsolo cohort(Issue #15 / #145)",
   "cohort_solo_disclosure_alert_characterization: 重要開示の速報の今の動作の固定(窓の起点・開示日時の行のJSTの暦日の境界)のsolo cohort(Issue #12 / 旧#145)",
   "cohort_solo_edinet_document_failures: EDINETの書類取得の失敗の保留を24時間かつ2回以上で確定する判定のsolo cohort(Issue #19 / 旧#145)",
+  "cohort_solo_beyond_limit_excerpts: 臨時報告書の抜粋の作り直し(30日)と記録の削除(90日)のJSTの暦日の境界のsolo cohort(Issue #21 / 旧#145)",
   "real_market_calendar: 市場休場日gate(_market_holiday)を実カレンダーで検証するテスト。既定は営業日扱い(Issue #440)",
 ]
 
