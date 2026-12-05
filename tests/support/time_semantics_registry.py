@@ -378,6 +378,18 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:beyond_limit_excerpts",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #32(EDINET の書類取得だけの一律の障害で、その間の臨時報告書を確定しない): T3 = 時刻
+    # 由来の値(最初の失敗からの経過〔23 時間 59 分・24 時間〕、最後の失敗からの経過〔60 日・
+    # 60 日と 1 秒〕)で分岐する consumer(disclosure_finder)。T4 = 固定の日時と literal の
+    # 期待値を新規に導入した。wall clock・freezegun は使わない(finder・provider の `now` は
+    # 引数で渡す)。可変の module-level state を持たないため、cohort の相手はいない(SOLO。
+    # 先例 #19 / #21)。
+    _Entry(
+        module="tests/unit/test_issue_32_edinet_uniform_outage.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:edinet_uniform_outage",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -399,6 +411,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_12_disclosure_alert_characterization.py",
         "tests/unit/test_issue_19_edinet_document_failures.py",
         "tests/unit/test_issue_21_beyond_limit_excerpts.py",
+        "tests/unit/test_issue_32_edinet_uniform_outage.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

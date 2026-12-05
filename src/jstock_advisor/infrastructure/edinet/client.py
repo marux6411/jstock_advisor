@@ -133,11 +133,16 @@ class EdinetClient:
         except TimeoutError:
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "TIMEOUT", timeout=True)
         except urllib.error.HTTPError as exc:
-            # Issue #19: HTTP の状態コードのエラーは、404 を含めて一時的(今の動作と同じ。
-            # その日を未完了にして取り直し続ける)。404 を保留にすると、HTTP の 404 が一律に
-            # 返る障害で 24 時間後に確定して書類を失い、#19 の前より悪くなる(独立レビュー
-            # #19 issuecomment-7409441302 の (ii))。HTTP の 404 の扱いは #32 で決める。
-            # JSON の 404(HTTP 200)は、書類に固有の失敗(保留)のまま。
+            # Issue #32: HTTP の状態コードの 404 は、JSON の 404 と同じく書類に固有の失敗
+            # (保留)とする。一律の 404 の障害で書類を失わないよう、finder は確定の直前に
+            # 同じ提出日の別の書類を取り、API が動いていることを確かめる(確かめられなければ
+            # 確定しない)。以前(#19)は一時的としていたため、1 件の書類だけが HTTP の 404 を
+            # 返し続けると、その日が未完了のまま、その銘柄の開示がずっと取得不能になった。
+            # ほかの状態コード(5xx・429 など)は、これまでどおり一時的。
+            if exc.code in _HTTP_STATUS_DOCUMENT_SPECIFIC:
+                return _download_failed(
+                    EdinetDocumentErrorClass.DOCUMENT_SPECIFIC, f"HTTP_{exc.code}"
+                )
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, f"HTTP_{exc.code}")
         except (urllib.error.URLError, OSError):
             return _download_failed(EdinetDocumentErrorClass.TRANSIENT, "NETWORK")
@@ -153,6 +158,7 @@ class EdinetClient:
 # 本文の先頭で見分ける。URL(API key を含む)・JSON の message は、どこにも残さない。
 
 _JSON_STATUS_DOCUMENT_SPECIFIC = frozenset({"404"})
+_HTTP_STATUS_DOCUMENT_SPECIFIC = frozenset({404})
 
 
 def _content_type(resp: object) -> str | None:
