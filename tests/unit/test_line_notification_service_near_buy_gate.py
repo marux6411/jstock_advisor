@@ -89,6 +89,7 @@ def service(tmp_path: Path) -> LineNotificationService:
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
 
 

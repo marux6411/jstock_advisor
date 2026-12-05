@@ -288,6 +288,7 @@ def test_validation_dry_run_does_not_grow_production_style_audit_log(tmp_path: P
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
     rec = _make_recommendation()
 

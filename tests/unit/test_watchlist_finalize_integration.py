@@ -430,6 +430,7 @@ def _build_real_notification_service(tmp_path: Any, line_client: _FakeLineClient
         recommendation_repository=SimpleNamespace(),
         config=SimpleNamespace(),
         audit_service=SimpleNamespace(),
+        notification_claim_repository=None,
     )
 
 

@@ -2118,12 +2118,16 @@ class LineNotificationService:
         holdings_snapshot_repository: HoldingsSnapshotRepository | None = None,
         trade_detection_confirmed: bool = True,
         daily_notification_priority_repository: DailyNotificationPriorityRepository | None = None,
-        # LINE通知dedupの原子化(Issue #17)。Noneの場合claim機構は無効となり
-        # 従来のread-before-write dedupのみで動作する(後方互換)。本番の
-        # Lambdaハンドラ・CLIエントリポイントは必ずNotificationClaimRepository()
-        # を注入すること(注入漏れは並行実行時の二重送信防止が効かないことを
-        # 意味する)。テストはstore_dirを分離したインスタンスを注入する。
-        notification_claim_repository: NotificationClaimRepository | None = None,
+        *,
+        # LINE通知dedupの原子化(旧#17)。Noneの場合claim機構は無効となり、
+        # 従来のread-before-write dedupのみで動作する。
+        # Issue #9(旧#644 F-M10): 既定値の無いキーワード専用の必須引数にした。
+        # 渡し忘れは、mypy と実行時の TypeError の両方で検出される(以前は既定値
+        # None のため、渡し忘れると二重送信防止が例外もログもなく無効になった)。
+        # 本番の Lambda ハンドラ・CLI は必ず NotificationClaimRepository() を渡す
+        # (tests/unit/test_issue_9_claim_repository_required.py が検査する)。
+        # 意図して無効にする場合(テスト)は None を明示する。
+        notification_claim_repository: NotificationClaimRepository | None,
     ) -> None:
         self._client = line_client
         self._log_repo = notification_log_repository
