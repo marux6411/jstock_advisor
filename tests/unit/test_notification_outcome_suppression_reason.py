@@ -69,6 +69,7 @@ def _service(
             store_dir=store_dir
         ),
         trade_detection_confirmed=trade_detection_confirmed,
+        notification_claim_repository=None,
     )
     return svc, client
 

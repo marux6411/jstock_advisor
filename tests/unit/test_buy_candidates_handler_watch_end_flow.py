@@ -113,6 +113,7 @@ def test_watch_end_is_recorded_as_non_actionable_without_sending(
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
 
     progress = BatchProgress(
@@ -232,6 +233,7 @@ def test_promoted_to_buy_after_stale_gap_sends_single_notification(
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
 
     # watch_transition_type=PROMOTED_TO_BUYのため、§3ゲート条件により

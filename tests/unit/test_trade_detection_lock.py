@@ -397,6 +397,7 @@ def _build_line_notification_service(tmp_path: Any, holdings_snapshot_repo: Any)
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=tmp_path
         ),
+        notification_claim_repository=None,
     )
 
 

@@ -1737,6 +1737,7 @@ def test_notify_buy_candidates_digest_records_notification_log_per_stock(
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
     winners = [_make_buy_pipeline_recommendation(buy_action=BuyAction.STRONG_BUY)]
 
@@ -2834,6 +2835,7 @@ def test_validation_manual_review_does_not_grow_production_audit_log(tmp_path: P
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
     rec = _make_full_profit_take_recommendation(
         recommendation_id="rec-1", full_take_price="9000"
@@ -2867,6 +2869,7 @@ def test_normal_manual_review_still_grows_audit_log(tmp_path: Path) -> None:
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
     rec = _make_full_profit_take_recommendation(
         recommendation_id="rec-1", full_take_price="9000"
@@ -4373,6 +4376,7 @@ def _service_with_cooldown_entry(
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
 
 

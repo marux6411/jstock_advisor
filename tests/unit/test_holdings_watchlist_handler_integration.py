@@ -198,6 +198,7 @@ def _build_services(store_dir: Path, mode: RuntimeConfigMode, notification_enabl
         daily_notification_priority_repository=DailyNotificationPriorityRepository(
             store_dir=store_dir
         ),
+        notification_claim_repository=None,
     )
     return {
         "profit_service": ProfitTakingService(providers=_PROVIDERS, config=_CFG),

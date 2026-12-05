@@ -105,6 +105,7 @@ def _service(
             store_dir=store_dir
         ),
         **kwargs,
+        notification_claim_repository=None,
     )
 
 
