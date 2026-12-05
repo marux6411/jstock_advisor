@@ -577,13 +577,15 @@ def _health_check(
     """Issue #32: 確定の直前に呼ぶ「書類取得の API が動いているか」の確かめ(遅延して呼ぶ)。
 
     候補は、その実行で読んだ同じ提出日の一覧(ほかの会社の書類を含む)から、失敗した書類を
-    除いたもの。臨時報告書(180・190)を先に、次にほかの種別、それぞれ書類番号の順。
+    除いたもの。臨時報告書(180・190)**以外**の種別を先に、次に臨時報告書、それぞれ書類番号の
+    順(MANAGER の diff レビューの R1)。保留になるのは保有銘柄の臨時報告書だけなので、ほかの
+    種別を先に使えば、ほかの保有銘柄の書類に固有の失敗が確かめを妨げない。
     """
 
     def check() -> bool:
         candidates = sorted(
             {e.doc_id: e for e in entries if e.doc_id != failing_doc_id}.values(),
-            key=lambda e: (e.doc_type_code not in _EXTRAORDINARY_REPORT_DOC_TYPE_CODES, e.doc_id),
+            key=lambda e: (e.doc_type_code in _EXTRAORDINARY_REPORT_DOC_TYPE_CODES, e.doc_id),
         )
         return source.download_api_is_healthy(scan_date, [e.doc_id for e in candidates])
 

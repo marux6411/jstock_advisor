@@ -8,7 +8,8 @@
 固定する契約(設計 = #32 issuecomment-7410814840。MANAGER の確認 = 7411049729。USER の判断 =
 7434050603。準備 = 7434621315。宣言 = 7435521401):
 
-1. 確定の直前に、同じ提出日の一覧から失敗した書類以外を順に最大 3 件取り、どれか 1 件で ZIP か
+1. 確定の直前に、同じ提出日の一覧から失敗した書類と、この実行で取得に失敗した書類を除き、
+   臨時報告書以外の種別を先にして順に最大 3 件取り、どれか 1 件で ZIP か
    PDF が返ったときだけ確定する。全て失敗・候補が無いときは確定せず、保留のまま。
 2. 確かめは、1 回の実行で提出日ごとに 1 回(結果をほかの銘柄で使い回す)。確かめに使った書類は
    記録に入れない。すぐ確定するもの(PDF など)には確かめをしない。
@@ -400,14 +401,15 @@ def test_failing_document_is_not_its_own_candidate(tmp_path: Path, edinet: _Edin
     assert _failures(tmp_path)[_DOC].state is EdinetDocumentFailureState.UNRETRIEVABLE
 
 
-def test_extraordinary_reports_are_tried_before_other_types(
+def test_other_types_are_tried_before_extraordinary_reports(
     tmp_path: Path, edinet: _Edinet
 ) -> None:
+    """臨時報告書以外の種別を先に試す(保留になるのは保有銘柄の臨時報告書だけのため)。"""
     edinet.add(_DOC)
     edinet.documents[_DOC] = _JSON_404
-    edinet.add("S100AAAA", sec_code="99990", doc_type="120")  # 書類番号は小さいが、種別が後
+    edinet.add("S100AAAA", sec_code="99990", doc_type="190")  # 書類番号は小さいが、種別が後
     edinet.documents["S100AAAA"] = _GOOD
-    edinet.add("S100ZZZZ", sec_code="99990", doc_type="190")
+    edinet.add("S100ZZZZ", sec_code="99990", doc_type="120")
     edinet.documents["S100ZZZZ"] = _GOOD
     _scan(tmp_path)
     edinet.download_calls.clear()
@@ -417,16 +419,77 @@ def test_extraordinary_reports_are_tried_before_other_types(
     assert [c for c in edinet.download_calls if c != _DOC] == ["S100ZZZZ"]
 
 
+# --- R1(MANAGER の diff レビュー): ほかの保有銘柄の書類に固有の失敗が確かめを妨げない -------
+
+_HOLDINGS = [("13010", "S100FAKA"), ("13020", "S100FAKB"), ("13030", "S100FAKC")]
+
+
+def _add_failing_holdings(edinet: _Edinet) -> None:
+    """ほかの保有銘柄 3 つの臨時報告書が、同じ日に書類に固有の失敗をする(書類番号は小さい)。"""
+    for sec_code, doc_id in _HOLDINGS:
+        edinet.add(doc_id, sec_code=sec_code)
+        edinet.documents[doc_id] = _JSON_404
+
+
+def test_documents_failed_in_this_run_are_not_candidates(tmp_path: Path, edinet: _Edinet) -> None:
+    """この実行で既に取得に失敗した書類は、確かめの候補から除く。"""
+    _add_failing_holdings(edinet)
+    edinet.add(_DOC)
+    edinet.documents[_DOC] = _JSON_404
+    edinet.add("S100ZZZZ", sec_code="99990")  # 健全な臨時報告書(書類番号は最後)
+    edinet.documents["S100ZZZZ"] = _GOOD
+    _scan(tmp_path)
+    later = _NOW + dt.timedelta(hours=24)
+    shared = _source(tmp_path)
+    # ほかの保有銘柄の書類は、同じ実行の中で先に取得に失敗する(まだ上限の前)。
+    for sec_code, _doc_id in _HOLDINGS:
+        _scan(tmp_path, later, stock=sec_code[:4], source=shared)
+    edinet.download_calls.clear()
+
+    _scan(tmp_path, later, source=shared)
+
+    assert _failures(tmp_path)[_DOC].state is EdinetDocumentFailureState.UNRETRIEVABLE
+    assert [c for c in edinet.download_calls if c != _DOC] == ["S100ZZZZ"]
+
+
+def test_failing_holdings_checked_first_do_not_block_confirmation(
+    tmp_path: Path, edinet: _Edinet
+) -> None:
+    """並びで最初に確かめる場合も、ほかの種別の書類で確かめられる(ほかの保有銘柄の書類は
+    この実行でまだ取得していないため、取得の失敗では除けない)。"""
+    _add_failing_holdings(edinet)
+    edinet.add(_DOC)
+    edinet.documents[_DOC] = _JSON_404
+    edinet.add("S100ZZZZ", sec_code="99990", doc_type="120")
+    edinet.documents["S100ZZZZ"] = _GOOD
+    _scan(tmp_path)
+    edinet.download_calls.clear()
+
+    _scan(tmp_path, _NOW + dt.timedelta(hours=24))
+
+    assert _failures(tmp_path)[_DOC].state is EdinetDocumentFailureState.UNRETRIEVABLE
+    assert [c for c in edinet.download_calls if c != _DOC] == ["S100ZZZZ"]
+
+
 def test_source_health_check_contract(tmp_path: Path, edinet: _Edinet) -> None:
-    """source の method: 候補が無ければ False(覚えない)、結果は提出日ごとに覚える。"""
-    edinet.documents["S100CAN0"] = _PDF
+    """source の method: True は提出日ごとに覚え、False は覚えない。失敗した書類は除く。"""
+    edinet.documents["S100CAN0"] = _JSON_404
+    edinet.documents["S100CAN1"] = _PDF
+    edinet.documents["S100CAN2"] = _JSON_404
     source = _source(tmp_path)
     day = dt.date(2026, 12, 1)
 
     assert source.download_api_is_healthy(day, []) is False
-    assert source.download_api_is_healthy(day, ["S100CAN0"]) is True
-    assert source.download_api_is_healthy(day, ["S100CAN0"]) is True
-    assert edinet.download_calls == ["S100CAN0"]
+    assert source.download_api_is_healthy(day, ["S100CAN0"]) is False
+    # False は覚えず、失敗した S100CAN0 を除いて試し直す。
+    assert source.download_api_is_healthy(day, ["S100CAN0", "S100CAN1"]) is True
+    assert source.download_api_is_healthy(day, ["S100CAN0", "S100CAN1"]) is True
+    assert edinet.download_calls == ["S100CAN0", "S100CAN1"]
+    # 通常の取得で失敗した書類も、候補から除く。
+    other_day = dt.date(2026, 12, 2)
+    assert source.download_document_zip("S100CAN2").succeeded is False
+    assert source.download_api_is_healthy(other_day, ["S100CAN2"]) is False
+    assert edinet.download_calls == ["S100CAN0", "S100CAN1", "S100CAN2"]
 
 
 # --- 合格基準 6: 保留は最後の失敗から 60 日を過ぎたら消す ----------------------------------
