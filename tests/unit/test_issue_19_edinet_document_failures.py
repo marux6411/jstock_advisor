@@ -245,9 +245,9 @@ _ROWS: list[tuple[str, Any, str | None, str | None, bool]] = [
         "API_404",
         False,
     ),
-    # HTTP の状態コードの 404 は一時的(#19 の前と同じ)。保留にすると、一律の障害で
-    # 24 時間後に確定して書類を失う(独立レビュー #19 issuecomment-7409441302 の (ii))。
-    ("http_404", _http_error(404), None, None, False),
+    # Issue #32: HTTP の状態コードの 404 は、JSON の 404 と同じく保留(書類に固有)。一律の
+    # 障害で確定しないことは、確定の直前の確かめで守る(test_issue_32_edinet_uniform_outage)。
+    ("http_404", _http_error(404), "PENDING", "HTTP_404", False),
     ("http_500", _http_error(500), None, None, False),
     ("network", urllib.error.URLError("down"), None, None, False),
     ("timeout", TimeoutError(), None, None, False),
@@ -306,13 +306,14 @@ def test_transient_failure_never_becomes_unretrievable(
     assert saved is None or saved.document_failures == []
 
 
-def test_http_404_stays_transient_and_is_retried_without_confirming(
+def test_http_404_without_health_evidence_is_retried_without_confirming(
     tmp_path: Path, edinet: _Edinet
 ) -> None:
-    """HTTP の状態コードの 404 は、24 時間を過ぎても確定せず、実行ごとに取り直す。
+    """HTTP の状態コードの 404 は保留になる。API が動いていることを確かめられない間は、
+    24 時間を過ぎても確定せず、実行ごとに取り直す(Issue #32)。
 
-    #19 の前と同じ動作(その日を未完了にして取り直し続ける)。保留にすると、HTTP の 404 が
-    一律に返る障害で書類を失い、#19 の前より悪くなる(独立レビューの (ii))。扱いは #32 で決める。
+    同じ日にほかの書類が無いため、確定の直前の確かめができない。一律の HTTP の 404 の障害で
+    書類を失わないこと(独立レビュー #19 issuecomment-7409441302 の (ii))を、ここでも守る。
     """
     edinet.add_document(_DOC)
     edinet.documents[_DOC] = _http_error(404)
@@ -324,7 +325,8 @@ def test_http_404_stays_transient_and_is_retried_without_confirming(
     assert (first.complete, second.complete, third.complete) == (False, False, False)
     assert edinet.download_calls.count(_DOC) == 3, "HTTP の 404 の書類を取り直していない"
     saved = _saved(tmp_path)
-    assert saved is None or saved.document_failures == []
+    assert saved is not None
+    assert [(f.doc_id, f.state.value) for f in saved.document_failures] == [(_DOC, "PENDING")]
 
     # 障害が直れば、その書類を取り込める。
     edinet.documents[_DOC] = (_GOOD_ZIP, "application/octet-stream")

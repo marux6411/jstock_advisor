@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -49,8 +49,11 @@ _MAX_SUMMARY_LENGTH = 2000  # 保存・通知メッセージが肥大化しな�
 # 最初の失敗から 24 時間以上たち、かつ 2 回以上失敗したとき。config にしない(設定の一覧
 # 〔#11〕と設定の読み込みに触れないため)。
 _PENDING_CONFIRM_AFTER = dt.timedelta(hours=24)
-# Issue #19: 確定した記録を残す日数(初回の遡り日数と同じ)。保留は消さない。
+# Issue #19: 確定した記録を残す日数(初回の遡り日数と同じ)。
 _UNRETRIEVABLE_RETENTION = dt.timedelta(days=_DEFAULT_INITIAL_LOOKBACK_DAYS)
+# Issue #32(独立レビューの O3): 保留の記録を、最後の失敗から残す日数。提出日ではなく最後の
+# 失敗で数える(長い障害の間は、提出日の古い保留も走査の範囲で取り直し続けるため)。
+_PENDING_RETENTION = dt.timedelta(days=_DEFAULT_INITIAL_LOOKBACK_DAYS)
 _REASON_NO_TARGET_TEXT = "NO_TARGET_TEXT"
 # ZIP の中身で決まる理由のうち、取り直しても変わらないもの(すぐ確定する)。
 _CONTENT_REASONS_UNRETRIEVABLE = frozenset(
@@ -350,7 +353,9 @@ def find_extraordinary_reports(
 
     records = list(cache.records) if cache else []
     known_doc_ids = {r.doc_id for r in records}
-    # Issue #19: 取り込めなかった書類の記録。確定から一定の日数を過ぎたものは消す(保留は消さない)。
+    # Issue #19: 取り込めなかった書類の記録。確定から一定の日数を過ぎたものは消す。
+    # Issue #32: 保留は、最後の失敗から一定の日数を過ぎたら消す(一覧から消えた書類の保留が
+    # 残り続けないため)。走査の範囲にある保留は実行ごとに最後の失敗が新しくなるため消えない。
     failures: dict[str, EdinetDocumentFailure] = {
         f.doc_id: f
         for f in (cache.document_failures if cache else [])
@@ -358,6 +363,10 @@ def find_extraordinary_reports(
             f.state is EdinetDocumentFailureState.UNRETRIEVABLE
             and f.decided_at is not None
             and now - f.decided_at > _UNRETRIEVABLE_RETENTION
+        )
+        and not (
+            f.state is EdinetDocumentFailureState.PENDING
+            and now - f.last_failed_at > _PENDING_RETENTION
         )
     }
     # 確定した書類は、以後 ZIP を取り直さない。
@@ -417,7 +426,13 @@ def find_extraordinary_reports(
                     known_doc_ids.add(entry.doc_id)
                     continue
                 if error_class is EdinetDocumentErrorClass.DOCUMENT_SPECIFIC and _hold_or_confirm(
-                    failures, stock_code, entry, submit_date, reason, now
+                    failures,
+                    stock_code,
+                    entry,
+                    submit_date,
+                    reason,
+                    now,
+                    api_is_healthy=_health_check(source, scan_date, result.entries, entry.doc_id),
                 ):
                     known_doc_ids.add(entry.doc_id)
                     continue
@@ -448,7 +463,15 @@ def find_extraordinary_reports(
                     known_doc_ids.add(entry.doc_id)
                     continue
                 # ZIP として読めない(BROKEN_ZIP)は書類に固有の失敗(保留)。
-                if _hold_or_confirm(failures, stock_code, entry, submit_date, reason, now):
+                if _hold_or_confirm(
+                    failures,
+                    stock_code,
+                    entry,
+                    submit_date,
+                    reason,
+                    now,
+                    api_is_healthy=_health_check(source, scan_date, result.entries, entry.doc_id),
+                ):
                     known_doc_ids.add(entry.doc_id)
                     continue
                 date_complete = False
@@ -545,6 +568,30 @@ def _confirm_unretrievable(
     )
 
 
+def _health_check(
+    source: EdinetDocumentSource,
+    scan_date: dt.date,
+    entries: Sequence[EdinetDocumentEntry],
+    failing_doc_id: str,
+) -> Callable[[], bool]:
+    """Issue #32: 確定の直前に呼ぶ「書類取得の API が動いているか」の確かめ(遅延して呼ぶ)。
+
+    候補は、その実行で読んだ同じ提出日の一覧(ほかの会社の書類を含む)から、失敗した書類を
+    除いたもの。臨時報告書(180・190)**以外**の種別を先に、次に臨時報告書、それぞれ書類番号の
+    順(MANAGER の diff レビューの R1)。保留になるのは保有銘柄の臨時報告書だけなので、ほかの
+    種別を先に使えば、ほかの保有銘柄の書類に固有の失敗が確かめを妨げない。
+    """
+
+    def check() -> bool:
+        candidates = sorted(
+            {e.doc_id: e for e in entries if e.doc_id != failing_doc_id}.values(),
+            key=lambda e: (e.doc_type_code in _EXTRAORDINARY_REPORT_DOC_TYPE_CODES, e.doc_id),
+        )
+        return source.download_api_is_healthy(scan_date, [e.doc_id for e in candidates])
+
+    return check
+
+
 def _hold_or_confirm(
     failures: dict[str, EdinetDocumentFailure],
     stock_code: str,
@@ -552,11 +599,17 @@ def _hold_or_confirm(
     submit_date: dt.date,
     reason: str,
     now: dt.datetime,
+    *,
+    api_is_healthy: Callable[[], bool],
 ) -> bool:
     """Issue #19: 書類に固有の失敗。上限に達したら確定して True、まだなら保留して False。
 
     上限 = 最初の失敗から 24 時間以上たち、かつ 2 回以上失敗した(= 前の実行で保留が
     記録されている)とき(USER 決定)。保留の間は、その日を未完了のままにする。
+
+    Issue #32: 上限に達しても、同じ提出日の書類取得の API が動いていることを確かめられ
+    なければ確定しない(`api_is_healthy`。上限に達したときだけ呼ぶ)。書類取得だけが一律に
+    失敗する障害の間に、その間の書類を「取り込めない」と確定して失わないため。
     """
     previous = failures.get(entry.doc_id)
     if (
@@ -564,8 +617,18 @@ def _hold_or_confirm(
         and previous.state is EdinetDocumentFailureState.PENDING
         and now - previous.first_failed_at >= _PENDING_CONFIRM_AFTER
     ):
-        _confirm_unretrievable(failures, stock_code, entry, submit_date, reason, now)
-        return True
+        if api_is_healthy():
+            _confirm_unretrievable(failures, stock_code, entry, submit_date, reason, now)
+            return True
+        logger.warning(
+            "edinet document confirmation deferred stock_code=%s doc_id=%s reason=%s "
+            "submit_date=%s (document download API could not be confirmed healthy; "
+            "kept pending)",
+            stock_code,
+            entry.doc_id,
+            reason,
+            submit_date.isoformat(),
+        )
     first_failed_at = (
         previous.first_failed_at
         if previous is not None and previous.state is EdinetDocumentFailureState.PENDING

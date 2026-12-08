@@ -41,6 +41,7 @@ from jstock_advisor.infrastructure.edinet.scan_window import (
 )
 from jstock_advisor.infrastructure.edinet.types import (
     EdinetDocumentEntry,
+    EdinetDocumentErrorClass,
     EdinetDownloadResult,
     EdinetFailureReason,
     EdinetFetchStatus,
@@ -105,6 +106,19 @@ class EdinetDailyDocumentListCacheRepository:
         self._store.upsert(cache)
 
 
+# Issue #32: 書類取得の API の確かめで、1 回の確かめに取る書類の上限。
+# 1 件だと、同じ日に書類に固有の失敗が 2 件あるとき、互いを確かめに使って確定できなく
+# なる場合があるため、3 件まで試す(通常は最初の 1 件で止まる)。
+DOWNLOAD_HEALTH_MAX_PROBES = 3
+
+
+def _download_answered(result: EdinetDownloadResult) -> bool:
+    """Issue #32: 書類取得の API が、その書類に答えたか(書類の ZIP か、不開示の PDF)。"""
+    return (result.succeeded and result.payload is not None) or (
+        result.error_class is EdinetDocumentErrorClass.UNRETRIEVABLE
+    )
+
+
 @dataclass
 class _MemoEntry:
     result: EdinetListResult
@@ -133,6 +147,11 @@ class EdinetDocumentSource:
         self._refresh_ttl_minutes = refresh_ttl_minutes
         self._negative_ttl_minutes = negative_ttl_minutes
         self._memo: dict[str, _MemoEntry] = {}
+        # Issue #32: 書類取得の API が動いていると確かめられた提出日と、この実行で取得に
+        # 失敗した書類(確かめの候補から除く)。インスタンスは実行ごとに作られる
+        # (provider_factory)ため、どちらも次の実行へは持ち越さない。
+        self._download_healthy_dates: set[str] = set()
+        self._failed_download_ids: set[str] = set()
 
     @property
     def is_configured(self) -> bool:
@@ -150,8 +169,39 @@ class EdinetDocumentSource:
         return self._refresh_window_days
 
     def download_document_zip(self, doc_id: str) -> EdinetDownloadResult:
-        """書類ZIPは書類単位(日付単位ではない)のためキャッシュせず素通しする。"""
-        return self._client.download_document_zip(doc_id)
+        """書類ZIPは書類単位(日付単位ではない)のためキャッシュせず素通しする。
+
+        Issue #32: 取得に失敗した書類(API が書類に答えなかったもの)を、この実行の中で覚え、
+        書類取得の API の確かめの候補から除く。
+        """
+        result = self._client.download_document_zip(doc_id)
+        if not _download_answered(result):
+            self._failed_download_ids.add(doc_id)
+        return result
+
+    def download_api_is_healthy(self, scan_date: dt.date, candidate_doc_ids: list[str]) -> bool:
+        """Issue #32: その提出日の書類取得が、一律の障害でないことを確かめる。
+
+        候補のうち、この実行で取得に失敗した書類を除き、順に最大 `DOWNLOAD_HEALTH_MAX_PROBES`
+        件取る。どれか 1 件で書類の ZIP か不開示の PDF が返れば(API が書類に答えた)True。
+        全て失敗なら False(一律の障害の疑い)。候補が無ければ False(確かめられない)。
+
+        True はこの実行の中で提出日ごとに覚え、ほかの銘柄で使い回す。False は覚えない
+        (失敗した書類を除いて、次の確かめで試し直す。ほかの保有銘柄の書類に固有の失敗が
+        候補に並んでも、確定を永久に妨げないため)。確かめに使った書類の中身は読まず、
+        記録にも入れない。
+        """
+        key = scan_date.isoformat()
+        if key in self._download_healthy_dates:
+            return True
+        candidates = [d for d in candidate_doc_ids if d not in self._failed_download_ids]
+        for doc_id in candidates[:DOWNLOAD_HEALTH_MAX_PROBES]:
+            result = self._client.download_document_zip(doc_id)
+            if _download_answered(result):
+                self._download_healthy_dates.add(key)
+                return True
+            self._failed_download_ids.add(doc_id)
+        return False
 
     def list_documents(self, scan_date: dt.date, now: dt.datetime) -> EdinetListResult:
         if not self._client.is_configured:
