@@ -390,6 +390,18 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:edinet_uniform_outage",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #20(提出から 7 日より後に取り込んだ臨時報告書を速報の対象にする): T3 = 時刻由来の
+    # 値(JST の暦日・初めて取り込んだ日・公開日からの 7 日と 90 日)で分岐する consumer
+    # (disclosure_finder・disclosure_check_service)。T4 = 固定の日時と literal の期待値を
+    # 新規に導入した。wall clock・freezegun は使わない(finder・provider・service の `now` は
+    # 引数で渡し、handler の `dt` は固定の時刻へ差し替えて monkeypatch で戻す)。可変の
+    # module-level state を持たないため、cohort の相手はいない(SOLO。先例 #12 / #32)。
+    _Entry(
+        module="tests/unit/test_issue_20_late_ingested_disclosures.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:late_ingested_disclosures",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -412,6 +424,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_19_edinet_document_failures.py",
         "tests/unit/test_issue_21_beyond_limit_excerpts.py",
         "tests/unit/test_issue_32_edinet_uniform_outage.py",
+        "tests/unit/test_issue_20_late_ingested_disclosures.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

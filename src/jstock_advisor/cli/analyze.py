@@ -310,6 +310,8 @@ def analyze_disclosure_check(
                 stock_name=alert.stock_name,
                 # Issue #15: 同じ銘柄・同じ日の別の開示を区別する識別子。
                 source_document_id=alert.disclosure.source_document_id,
+                # Issue #20: 遅れて取り込んだ開示の速報なら「お知らせの遅れ」の行を足す。
+                late_ingestion_days=alert.late_ingestion_days,
             )
             typer.echo(
                 "  → LINE通知しました" if sent else "  → 同一開示のため通知をスキップしました"

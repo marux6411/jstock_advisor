@@ -13,7 +13,10 @@
   (`test_issue_15_disclosure_identity.py`)が固定済みのため、ここでは重ねない。
 - 検知: キーワードは題名と概要を空白でつないだ文字列に対する部分一致で、
   結果は重複を除いて sorted。
-- 検知の 7 日窓の起点: `since` = JST の暦日 - 7 日。
+- 検知の 7 日窓の起点: 公開日が JST の暦日 - 7 日以降。Issue #20 で、service は provider へ
+  `since` = JST の暦日 - 90 日で問い合わせ、自分で 7 日の窓(と、遅れて取り込んだ開示)に絞る
+  ように変わった(test_d1・test_d4 を #20 で書き換えた。遅れて取り込んだ開示の扱いは
+  `test_issue_20_late_ingested_disclosures.py`)。
 - 保有銘柄だけを問い合わせる。取得不能の銘柄は通知せず WARNING を出し、次の銘柄へ進む。
 
 ## 固定しないもの(期待値にしない)
@@ -24,7 +27,8 @@
 - 遅れて取り込んだ書類の扱い(#20)。
 - provider の中の絞り込み(`submit_date >= since`)。provider の境界より下(EDINET の
   finder・client)は #19 が変えるため、ここでは代役を置かない。`DisclosureProvider` の
-  代役で、service が渡す `since` と、service が日付で絞り込み直さないことだけを見る。
+  代役で、service が渡す `since` と、service の日付の絞り込みだけを見る(#20 の前は
+  「service は日付で絞り込み直さない」を固定していた)。
 - 本番の provider が入れる値(題名は固定の「臨時報告書」、公開日時は提出日の 00:00 UTC)。
   開示日時の行は、渡された値の書式だけを固定する。
 
@@ -207,6 +211,7 @@ def _notify(
         now=now,
         stock_name=stock_name,
         source_document_id=doc_id,
+        late_ingestion_days=None,
     )
 
 
@@ -527,22 +532,26 @@ def _check(
     ("now", "since"),
     [
         # JST と UTC で暦日が違う境界(UTC 14:59 は JST の同じ日、15:00 は JST の翌日)
-        (dt.datetime(2026, 10, 5, 14, 59, tzinfo=dt.UTC), dt.date(2026, 9, 28)),
-        (dt.datetime(2026, 10, 5, 15, 0, tzinfo=dt.UTC), dt.date(2026, 9, 29)),
-        (dt.datetime(2026, 10, 5, 23, 59, tzinfo=dt.UTC), dt.date(2026, 9, 29)),
-        (dt.datetime(2026, 10, 6, 0, 0, tzinfo=dt.UTC), dt.date(2026, 9, 29)),
+        (dt.datetime(2026, 10, 5, 14, 59, tzinfo=dt.UTC), dt.date(2026, 7, 7)),
+        (dt.datetime(2026, 10, 5, 15, 0, tzinfo=dt.UTC), dt.date(2026, 7, 8)),
+        (dt.datetime(2026, 10, 5, 23, 59, tzinfo=dt.UTC), dt.date(2026, 7, 8)),
+        (dt.datetime(2026, 10, 6, 0, 0, tzinfo=dt.UTC), dt.date(2026, 7, 8)),
         # 月またぎ
-        (dt.datetime(2026, 11, 6, 15, 0, tzinfo=dt.UTC), dt.date(2026, 10, 31)),
+        (dt.datetime(2026, 11, 6, 15, 0, tzinfo=dt.UTC), dt.date(2026, 8, 9)),
         # 年またぎ(UTC では 12/31、JST では 1/1)
-        (dt.datetime(2026, 12, 31, 14, 59, tzinfo=dt.UTC), dt.date(2026, 12, 24)),
-        (dt.datetime(2026, 12, 31, 15, 0, tzinfo=dt.UTC), dt.date(2026, 12, 25)),
-        # 閏日
-        (dt.datetime(2028, 3, 6, 15, 0, tzinfo=dt.UTC), dt.date(2028, 2, 29)),
-        (dt.datetime(2028, 3, 7, 14, 59, tzinfo=dt.UTC), dt.date(2028, 2, 29)),
+        (dt.datetime(2026, 12, 31, 14, 59, tzinfo=dt.UTC), dt.date(2026, 10, 2)),
+        (dt.datetime(2026, 12, 31, 15, 0, tzinfo=dt.UTC), dt.date(2026, 10, 3)),
+        # 閏日をまたぐ(2028-02-29 を数える)
+        (dt.datetime(2028, 3, 6, 15, 0, tzinfo=dt.UTC), dt.date(2027, 12, 8)),
+        (dt.datetime(2028, 3, 7, 14, 59, tzinfo=dt.UTC), dt.date(2027, 12, 8)),
     ],
 )
-def test_d1_since_is_jst_calendar_date_minus_7(now: dt.datetime, since: dt.date) -> None:
-    """検知の窓の起点 = JST の暦日 - 7 日(provider へ渡す値。literal で比べる)。"""
+def test_d1_since_is_jst_calendar_date_minus_90(now: dt.datetime, since: dt.date) -> None:
+    """provider へ渡す `since` = JST の暦日 - 90 日(literal で比べる)。
+
+    Issue #20 で書き換えた(以前は - 7 日)。遅れて取り込んだ開示(提出が 90 日以内)も
+    受け取るため。7 日の窓の絞り込みは service が行う(test_d4)。
+    """
     _, provider = _check([("owner-a", _STOCK, _NAME)], {}, now)
 
     assert provider.queries == [(_STOCK, since)]
@@ -590,15 +599,35 @@ def test_d3_unavailable_stock_is_not_alerted_and_the_next_stock_continues(
     assert f"stock_code={_STOCK_B}" in warnings[0].getMessage()
 
 
-def test_d4_service_does_not_refilter_by_date() -> None:
-    """窓の絞り込みは provider の側にある。service は返された開示を日付で絞り込み直さない。"""
-    old = _disclosure(summary=_KW_KO, published_at=dt.datetime(2020, 1, 1, tzinfo=dt.UTC))
+@pytest.mark.parametrize(
+    ("published_at", "alerted"),
+    [
+        # 7 日の窓の起点(JST 10/06 - 7 日 = 9/29)。公開日は `published_at.date()` で比べる
+        # (provider の `since` と同じ)。
+        (dt.datetime(2026, 9, 29, 0, 0, tzinfo=dt.UTC), True),
+        (dt.datetime(2026, 9, 28, 23, 59, tzinfo=dt.UTC), False),
+        (dt.datetime(2020, 1, 1, tzinfo=dt.UTC), False),
+    ],
+    ids=["window_start", "one_day_before", "very_old"],
+)
+def test_d4_service_filters_to_the_7_day_window(
+    published_at: dt.datetime, alerted: bool
+) -> None:
+    """service は、返された開示を公開日の 7 日の窓に絞る(初めて取り込んだ日を持たない開示)。
+
+    Issue #20 で書き換えた(以前は「service は日付で絞り込み直さない」を固定していた)。
+    provider へは 90 日で問い合わせるため、7 日の窓の絞り込みが service へ移った。
+    """
+    disclosure = _disclosure(summary=_KW_KO, published_at=published_at)
 
     alerts, _ = _check(
-        [("owner-a", _STOCK, _NAME)], {_STOCK: DisclosureQueryResult.available([old])}, _NOW
+        [("owner-a", _STOCK, _NAME)],
+        {_STOCK: DisclosureQueryResult.available([disclosure])},
+        _NOW,
     )
 
-    assert [a.disclosure for a in alerts] == [old]
+    assert [a.disclosure for a in alerts] == ([disclosure] if alerted else [])
+    assert all(a.late_ingestion_days is None for a in alerts)
 
 
 def test_d5_each_matching_disclosure_is_one_alert_and_others_are_not() -> None:
@@ -707,16 +736,17 @@ def test_e1_handler_sends_one_message_per_matching_disclosure_once(
         ]
     )
     line = _FakeLineClient()
-    # JST では 10/06 00:30(UTC では 10/05)。窓の起点は JST の 10/06 - 7 = 09/29。
+    # JST では 10/06 00:30(UTC では 10/05)。provider への問い合わせは JST の 10/06 - 90 =
+    # 07/08(Issue #20 で - 7 日から変わった)。7 日の窓(起点 09/29)は service が絞る。
     run_1 = dt.datetime(2026, 10, 5, 15, 30, tzinfo=dt.UTC)
 
     result = _run_handler(monkeypatch, tmp_path, provider, portfolio, line, run_1)
 
     assert result == {"alerts": 2, "notified": 2}
     assert provider.queries == [
-        (_STOCK_C, dt.date(2026, 9, 29)),
-        (_STOCK, dt.date(2026, 9, 29)),
-        (_STOCK_B, dt.date(2026, 9, 29)),
+        (_STOCK_C, dt.date(2026, 7, 8)),
+        (_STOCK, dt.date(2026, 7, 8)),
+        (_STOCK_B, dt.date(2026, 7, 8)),
     ]
     assert line.sent == [
         "\n".join(

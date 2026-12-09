@@ -596,6 +596,7 @@ def test_disclosure_risk_notification_is_sent(service_and_repos) -> None:
         published_at=_NOW,
         now=_NOW,
         source_document_id=None,
+        late_ingestion_days=None,
     )
     assert sent is True
     assert len(client.sent) == 1
@@ -613,6 +614,7 @@ def test_disclosure_risk_notification_dedup_for_same_disclosure(service_and_repo
         published_at=_NOW,
         now=_NOW,
         source_document_id=None,
+        late_ingestion_days=None,
     )
     sent = service.notify_disclosure_risk(
         stock_code="2914",
@@ -622,6 +624,7 @@ def test_disclosure_risk_notification_dedup_for_same_disclosure(service_and_repo
         published_at=_NOW,
         now=_NOW + dt.timedelta(hours=1),
         source_document_id=None,
+        late_ingestion_days=None,
     )
     assert sent is False
     assert len(client.sent) == 1
@@ -637,6 +640,7 @@ def test_disclosure_risk_notification_resends_for_different_disclosure(service_a
         published_at=_NOW,
         now=_NOW,
         source_document_id=None,
+        late_ingestion_days=None,
     )
     sent = service.notify_disclosure_risk(
         stock_code="2914",
@@ -646,6 +650,7 @@ def test_disclosure_risk_notification_resends_for_different_disclosure(service_a
         published_at=_NOW + dt.timedelta(days=1),
         now=_NOW + dt.timedelta(days=1),
         source_document_id=None,
+        late_ingestion_days=None,
     )
     assert sent is True
     assert len(client.sent) == 2

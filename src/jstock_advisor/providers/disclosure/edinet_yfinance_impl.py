@@ -111,6 +111,9 @@ class EdinetYfinanceDisclosureProvider:
                     # Issue #15: 書類番号は書類ごとに一意(訂正も別の番号)。
                     # 重要開示の速報は、これで同じ日の別の開示を区別する。
                     source_document_id=f"{_EDINET_DOCUMENT_ID_PREFIX}{record.doc_id}",
+                    # Issue #20: 初めて取り込んだ日。速報のサービスだけが読み、提出から 7 日
+                    # より後に取り込んだ書類を速報の対象にする(判定は読まない)。
+                    first_ingested_on=record.first_ingested_on,
                 )
                 for record in scan.cache.records
                 if record.submit_date >= since

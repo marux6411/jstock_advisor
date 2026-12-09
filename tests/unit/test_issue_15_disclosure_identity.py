@@ -696,6 +696,7 @@ def _notify(
         published_at=published,
         now=now,
         source_document_id=source_document_id,
+        late_ingestion_days=None,
     )
 
 
@@ -748,4 +749,5 @@ def test_omitting_source_document_id_raises_type_error(tmp_path: Path) -> None:
             matched_keywords=[_KW_A],
             published_at=_PUBLISHED_1005,
             now=_RUN_1,
+            late_ingestion_days=None,
         )
