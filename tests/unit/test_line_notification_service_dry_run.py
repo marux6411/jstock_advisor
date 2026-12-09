@@ -400,6 +400,7 @@ def _notify_disclosure(service: LineNotificationService) -> bool:
         now=_NOW,
         stock_name="銘柄 X",
         source_document_id=None,
+        late_ingestion_days=None,
     )
 
 

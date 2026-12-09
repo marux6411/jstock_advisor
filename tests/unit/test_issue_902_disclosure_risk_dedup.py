@@ -121,6 +121,7 @@ def _notify(
         published_at=published,
         now=now,
         source_document_id=None,
+        late_ingestion_days=None,
     )
 
 

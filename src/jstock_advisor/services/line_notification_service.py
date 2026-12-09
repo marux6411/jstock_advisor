@@ -3481,8 +3481,15 @@ class LineNotificationService:
         stock_name: str | None = None,
         *,
         source_document_id: str | None,
+        late_ingestion_days: int | None,
     ) -> bool:
         """適時開示からリスクキーワードが検出された場合に速報として送信する。
+
+        ★ Issue #20(USER 決定 2026-12-03 の案 Y): 提出から 7 日より後に取り込んだ開示の
+        速報(`late_ingestion_days` が None でない)だけ、「開示日時」の行の後に「お知らせの
+        遅れ」の 1 行を足す。それ以外の速報の本文は変えない。`late_ingestion_days` は
+        `source_document_id` と同じく既定値の無いキーワード専用引数で、呼び出し元の渡し忘れを
+        型検査と実行時(TypeError)で検出する。同一開示の識別(content_hash)には入れない。
 
         同一開示は再送しない。★ Issue #15: 「同一開示」は出所の書類の識別子
         (`source_document_id`。EDINET は書類番号)で識別する。以前は
@@ -3509,8 +3516,9 @@ class LineNotificationService:
         2件以上あると、A→B→Aのように実行のたびに交互に再送された)。**比較する範囲は
         通知記録が残っている期間**であり、記録のTTL(NOTIFICATION_LOG_RETENTION_DAYS =
         730日。IMPORTANT_DISCLOSUREはTTL免除ではない)がそのまま窓になる。
-        `disclosure_check_service._LOOKBACK_DAYS`(7日)は「どの開示を取得するか」の範囲で、
-        この比較の範囲ではない。content_hashに銘柄と書類の識別子が入るため、730日前に
+        `disclosure_check_service._LOOKBACK_DAYS`(7日。Issue #20 の後は、
+        遅れて取り込んだ開示を含めて最大 90 日)は「どの開示を速報の対象に
+        するか」の範囲で、この比較の範囲ではない。content_hashに銘柄と書類の識別子が入るため、730日前に
         同じhashが成立するのは同一の開示であり、「同一開示は再送しない」という既存の契約の
         とおりである(識別子が欠けた場合は従来の式で、同じ日の同じ題名の開示は区別できない)。
 
@@ -3561,6 +3569,11 @@ class LineNotificationService:
             lines.append(f"概要: {disclosure_summary[:300]}")
         lines.append("対応内容: 開示内容を確認し、投資前提に影響がないか確認してください。")
         lines.append(f"開示日時: {format_jst(published_at)}")
+        if late_ingestion_days is not None:
+            lines.append(
+                "お知らせの遅れ: EDINET からの取り込みが遅れたため、"
+                f"提出から {late_ingestion_days} 日後のお知らせです。"
+            )
         lines.append(_DISCLAIMER)
         # Issue #17: claim identityは既存dedupと同じ「同一開示」のcontent_hash
         # (Issue #15 以降は銘柄+書類の識別子。欠けた場合は stock_code|published_at|title)

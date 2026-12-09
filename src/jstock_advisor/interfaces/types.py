@@ -418,6 +418,13 @@ class Disclosure(ImmutableSnapshot):
     # 00:00 UTC)ため、それだけでは同じ銘柄・同じ日の別の開示を区別できない。
     # 識別子を持たない provider(mock 等)は None のままでよい(従来の識別に戻る)。
     source_document_id: str | None = None
+    # Issue #20: 遅れて取り込んだ開示の、取り込んだ日(JST の暦日)。前回その銘柄を調べた
+    # 時点で既に提出されていたのに、取得の障害などで取り込めなかった開示にだけ値がある。
+    # 提出から 7 日より後に取り込んだ開示を、重要開示の速報の対象にするために使う。値を
+    # 持たない(None)のは、遅れの判断をしない開示(普通に新しく届いた開示・初めての銘柄や
+    # しばらく調べていなかった期間の開示・以前の記録・mock 等)。判定(保有・監視候補)は
+    # 読まない。
+    first_ingested_on: dt.date | None = None
 
 
 class NewsItem(ImmutableSnapshot):

@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
-from jstock_advisor.domain.jst import evaluation_date_jst
+from jstock_advisor.domain.jst import JST, evaluation_date_jst
 from jstock_advisor.infrastructure.collection_store import CollectionStore, build_collection_store
 from jstock_advisor.infrastructure.edinet.csv_parser import read_main_document_rows
 from jstock_advisor.infrastructure.edinet.document_list_cache import EdinetDocumentSource
@@ -73,6 +73,9 @@ _REBUILD_LIMIT_PER_RUN = 10
 # Issue #21(MANAGER の確認): 提出日が 90 日より前の記録は保存の時に消す。読む側は
 # 30 日より前を読まず、初回の遡りは 60 日のため、結果は変わらない。
 _RECORD_RETENTION = dt.timedelta(days=90)
+# Issue #20: 提出日がこの日数より前の書類を差分の走査で足したとき、取り込みが遅れたことを
+# WARNING で残す(速報の検知の窓〔disclosure_check_service の 7 日〕と同じ)。
+_LATE_INGESTION_AFTER = dt.timedelta(days=7)
 # Issue #21: 1 銘柄の cache の大きさの安全の上限(DynamoDB の 1 項目 400KB より小さく)。
 _CACHE_SIZE_GUARD_BYTES = 300_000
 
@@ -88,12 +91,20 @@ class EdinetDisclosureRecord(BaseModel):
     # Issue #21: 抜粋を作った時点の語彙の hash。今の語彙と違えば、提出日が 30 日以内なら
     # 作り直す。None は「語彙で調べていない」(以前の記録)。
     vocabulary_hash: str | None = None
+    # Issue #20: 遅れて取り込んだ書類の、取り込んだ日(JST の暦日)。走査済みの範囲がある
+    # cache への差分の走査で、前回の走査の時点で既に提出されていたのに取り込めなかった書類
+    # にだけ入れる(独立レビューの O1)。None は「遅れの判断をしない」(普通に新しく届いた
+    # 書類・初めての銘柄の走査・走査されなかった期間の書類・cache を読めずに遡った走査・以前の
+    # 記録)。一度入れた値は変えない(作り直しでも引き継ぐ)。
+    first_ingested_on: dt.date | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_issue_21_fields(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
         """Issue #21: 抜粋が空・hash が None のときは、保存の JSON にキーを出さない。
+
+        Issue #20: `first_ingested_on` が None のときも同じく出さない。
 
         語彙を渡さない呼出し(以前と同じ動作)の記録は、以前のコードと同じ形のまま保存する
         (以前のコードは `extra="forbid"` のため、これらのキーを持つ記録を読めない)。
@@ -103,6 +114,8 @@ class EdinetDisclosureRecord(BaseModel):
             data.pop("beyond_limit_excerpts", None)
         if self.vocabulary_hash is None:
             data.pop("vocabulary_hash", None)
+        if self.first_ingested_on is None:
+            data.pop("first_ingested_on", None)
         return data
 
 
@@ -291,12 +304,19 @@ def summary_with_beyond_limit_excerpts(record: EdinetDisclosureRecord) -> str:
     )
 
 
+def _as_aware_utc(value: dt.datetime) -> dt.datetime:
+    """Issue #20: 時刻を aware にする(naive は UTC とみなす。保存は aware だが念のため)。"""
+    return value if value.tzinfo is not None else value.replace(tzinfo=dt.UTC)
+
+
 def _new_record(
     doc_id: str,
     submit_date: dt.date,
     full_text: str,
     vocabulary: Sequence[str] | None,
     vocabulary_hash: str | None,
+    *,
+    first_ingested_on: dt.date | None,
 ) -> EdinetDisclosureRecord:
     return EdinetDisclosureRecord(
         doc_id=doc_id,
@@ -306,6 +326,7 @@ def _new_record(
             build_beyond_limit_excerpts(full_text, vocabulary) if vocabulary is not None else []
         ),
         vocabulary_hash=vocabulary_hash,
+        first_ingested_on=first_ingested_on,
     )
 
 
@@ -353,6 +374,18 @@ def find_extraordinary_reports(
 
     records = list(cache.records) if cache else []
     known_doc_ids = {r.doc_id for r in records}
+    # Issue #20: 走査済みの範囲がある cache への差分の走査か。cache が無い(初めての銘柄・
+    # 読めない)ときと、初回の走査が 1 日も完了せずに保留だけを残した cache(走査済みの末尾が
+    # 開始より前。#19)のときは、初めて見た過去の書類として扱い、遅れの判断をしない。
+    incremental_scan = cache is not None and cache.newest_scanned_date >= cache.oldest_scanned_date
+    # Issue #20(独立レビューの O1。MANAGER の判断 issuecomment-7542924907): 前回その銘柄を
+    # 走査した時刻(cache の updated_at)。走査は取得に失敗した実行でも cache を保存して
+    # updated_at を進めるが、走査されなかった期間は進まない。前回の走査の時点で既に提出されて
+    # いたのに取り込めなかった書類だけを「遅れて取り込んだ」とし、走査されなかった期間の
+    # 書類(しばらく調べていなかった銘柄を保有にした場合など)は初めて見た書類と同じに扱う。
+    previous_scan_at = (
+        _as_aware_utc(cache.updated_at) if cache is not None and incremental_scan else None
+    )
     # Issue #19: 取り込めなかった書類の記録。確定から一定の日数を過ぎたものは消す。
     # Issue #32: 保留は、最後の失敗から一定の日数を過ぎたら消す(一覧から消えた書類の保留が
     # 残り続けないため)。走査の範囲にある保留は実行ごとに最後の失敗が新しくなるため消えない。
@@ -406,9 +439,10 @@ def find_extraordinary_reports(
             # 書式の違う書類の ZIP を窓の中で毎回取り直していた)。全件に起きうる書式の
             # 変更のため、確定させずに毎回 WARNING を出して飛ばす。
             try:
-                submit_date = dt.datetime.strptime(
+                submitted_at = dt.datetime.strptime(
                     entry.submit_date_time, "%Y-%m-%d %H:%M"
-                ).date()
+                ).replace(tzinfo=JST)  # EDINET の提出日時は JST
+                submit_date = submitted_at.date()
             except ValueError:
                 logger.warning(
                     "edinet document skipped: unparsable submitDateTime stock_code=%s doc_id=%s",
@@ -479,8 +513,32 @@ def find_extraordinary_reports(
                     first_failure_reason = EdinetFailureReason.PARSE_ERROR
                 continue
 
+            # Issue #20: 遅れて取り込んだ書類の記録にだけ、取り込んだ日(JST の今日)を入れる。
+            # 遅れて取り込んだ = 走査済みの範囲がある cache への差分の走査で、かつ前回の走査の
+            # 時点で既に提出されていた(取得の失敗などで、その時に取り込めなかった)書類。
+            # cache が無い走査・前回の走査の後に提出された書類は None(初めて見た書類と同じ)。
+            # 遅れて取り込んだ書類のうち、提出日が検知の窓(7 日)より前なら WARNING を残す。
+            ingested_late = previous_scan_at is not None and submitted_at < previous_scan_at
+            first_ingested_on = today if ingested_late else None
+            if ingested_late and submit_date < today - _LATE_INGESTION_AFTER:
+                logger.warning(
+                    "edinet disclosure ingested late stock_code=%s doc_id=%s submit_date=%s "
+                    "ingested_on=%s days_late=%d",
+                    stock_code,
+                    entry.doc_id,
+                    submit_date.isoformat(),
+                    today.isoformat(),
+                    (today - submit_date).days,
+                )
             records.append(
-                _new_record(entry.doc_id, submit_date, full_text, risk_vocabulary, current_hash)
+                _new_record(
+                    entry.doc_id,
+                    submit_date,
+                    full_text,
+                    risk_vocabulary,
+                    current_hash,
+                    first_ingested_on=first_ingested_on,
+                )
             )
             known_doc_ids.add(entry.doc_id)
             # 保留の後に取り込めた書類は、失敗の記録から外す。
@@ -693,8 +751,14 @@ def _rebuild_for_vocabulary(
                 record.doc_id,
             )
             continue
+        # Issue #20: 作り直しは新しい取り込みではないので、初めて取り込んだ日を引き継ぐ。
         rebuilt[record.doc_id] = _new_record(
-            record.doc_id, record.submit_date, full_text, vocabulary, current_hash
+            record.doc_id,
+            record.submit_date,
+            full_text,
+            vocabulary,
+            current_hash,
+            first_ingested_on=record.first_ingested_on,
         )
     return [rebuilt.get(r.doc_id, r) for r in records]
 
