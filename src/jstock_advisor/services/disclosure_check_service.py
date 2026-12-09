@@ -20,6 +20,9 @@ from jstock_advisor.interfaces.types import Disclosure
 from jstock_advisor.services.portfolio_service import PortfolioService
 
 logger = logging.getLogger(__name__)
+# Issue #20: 遅れて取り込んだ開示を速報の候補にした INFO を、運用者が追えるように出す
+# (旧#413: INFO を出す module はログレベルを宣言する。Lambda の root の既定は WARNING)。
+logger.setLevel(logging.INFO)
 
 _LOOKBACK_DAYS = 7  # 直近何日分の開示を確認対象とするか
 # Issue #20(USER 決定 2026-12-03): 提出から 7 日より後に取り込んだ開示を速報の対象にする
