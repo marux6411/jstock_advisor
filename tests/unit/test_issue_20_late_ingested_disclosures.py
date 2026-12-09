@@ -599,6 +599,8 @@ def test_logs_do_not_contain_the_text(
     line = _FakeLineClient()
     _run(tmp_path, line, _FIRST_RUN)
     edinet.add(_DOC)
+    edinet.documents[_DOC] = _http_error(500)
+    _run(tmp_path, line, _OUTAGE_RUN)  # 提出の後の走査で取り込めなかった
     edinet.documents[_DOC] = _GOOD
 
     with caplog.at_level(logging.INFO):
@@ -754,3 +756,192 @@ def test_cli_sends_late_alert_with_delay_line(
     assert line.sent[0].splitlines()[-2] == (
         "お知らせの遅れ: EDINET からの取り込みが遅れたため、提出から 12 日後のお知らせです。"
     )
+
+
+# --- 独立レビューの O1(MANAGER の判断 issuecomment-7542924907): 走査されなかった期間 -------
+#
+# 遅れて取り込んだ = 差分の走査で、前回の走査(cache の updated_at)の時点で既に提出されて
+# いたのに取り込めなかった書類。走査されなかった期間に提出された書類は遅れにしない。
+
+
+def _seed_cache(tmp_path: Path, *, newest: str, oldest: str, updated_at: dt.datetime) -> None:
+    _repo(tmp_path).save(
+        EdinetDisclosureCache(
+            stock_code=_STOCK,
+            records=[],
+            oldest_scanned_date=oldest,
+            newest_scanned_date=newest,
+            updated_at=updated_at,
+        )
+    )
+
+
+def _ingested(tmp_path: Path) -> dict[str, dt.date | None]:
+    return {r.doc_id: r.first_ingested_on for r in _records(tmp_path)}
+
+
+def _late_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _FINDER_LOGGER and "ingested late" in r.getMessage()
+    ]
+
+
+def test_o1_documents_from_an_unscanned_period_are_not_late(
+    tmp_path: Path, edinet: _Edinet, caplog: pytest.LogCaptureFixture
+) -> None:
+    """60 日走査されなかった銘柄を保有にした: 空いた期間の書類は遅れにせず、送らない。"""
+    _seed_cache(
+        tmp_path,
+        newest="2026-10-12",
+        oldest="2026-08-01",
+        updated_at=dt.datetime(2026, 10, 12, 1, 0, tzinfo=dt.UTC),
+    )
+    edinet.add(_DOC, day="2026-11-11")  # 提出 30 日前・語あり
+    edinet.documents[_DOC] = _GOOD
+    line = _FakeLineClient()
+
+    with caplog.at_level(logging.WARNING, logger=_FINDER_LOGGER):
+        assert _run(tmp_path, line, _RECOVERED_RUN) == (0, 0)
+
+    assert _ingested(tmp_path) == {_DOC: None}
+    assert _late_warnings(caplog) == []
+    assert line.sent == []
+
+
+def test_o1_only_documents_submitted_before_the_previous_scan_are_late(
+    tmp_path: Path, edinet: _Edinet
+) -> None:
+    """取得の障害の後に走査されない期間がある: 前回の走査より前に提出された書類だけが遅れ。"""
+    _seed_cache(
+        tmp_path,
+        newest="2026-11-17",  # 11/18 から先は取得の失敗で走査が止まっていた
+        oldest="2026-10-01",
+        updated_at=dt.datetime(2026, 11, 20, 1, 0, tzinfo=dt.UTC),  # JST 11/20 10:00
+    )
+    edinet.add("S100FAKA", day="2026-11-18")  # 前回の走査より前に提出
+    edinet.add("S100FAKB", day="2026-11-25")  # 前回の走査の後に提出(走査されなかった期間)
+    edinet.documents["S100FAKA"] = _GOOD
+    edinet.documents["S100FAKB"] = _GOOD
+
+    find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, _RECOVERED_RUN)
+
+    assert _ingested(tmp_path) == {"S100FAKA": _TODAY, "S100FAKB": None}
+
+
+@pytest.mark.parametrize(
+    ("submitted", "late"),
+    [("2026-12-01 14:59", True), ("2026-12-01 15:00", False)],
+    ids=["one_minute_before_previous_scan", "same_time_as_previous_scan"],
+)
+def test_o1_boundary_is_the_previous_scan_time_in_jst(
+    tmp_path: Path, edinet: _Edinet, submitted: str, late: bool
+) -> None:
+    """前回の走査 = UTC 06:00(JST 15:00)。提出日時(JST)がそれより前なら遅れ。"""
+    _seed_cache(
+        tmp_path,
+        newest="2026-11-30",
+        oldest="2026-11-01",
+        updated_at=dt.datetime(2026, 12, 1, 6, 0, tzinfo=dt.UTC),
+    )
+    edinet.lists.setdefault(_SUBMIT_DAY, []).append(
+        {"secCode": _SEC, "docID": _DOC, "docTypeCode": "180", "submitDateTime": submitted}
+    )
+    edinet.documents[_DOC] = _GOOD
+
+    find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, _RECOVERED_RUN)
+
+    assert _ingested(tmp_path) == {_DOC: _TODAY if late else None}
+
+
+def test_o1_naive_previous_scan_time_is_read_as_utc(tmp_path: Path, edinet: _Edinet) -> None:
+    """updated_at が naive なら UTC とみなす(JST 15:00 = UTC 06:00)。"""
+    _seed_cache(
+        tmp_path,
+        newest="2026-11-30",
+        oldest="2026-11-01",
+        updated_at=dt.datetime(2026, 12, 1, 6, 0),  # noqa: DTZ001 - naive を意図して作る
+    )
+    edinet.lists.setdefault(_SUBMIT_DAY, []).append(
+        {"secCode": _SEC, "docID": _DOC, "docTypeCode": "180", "submitDateTime": "2026-12-01 14:59"}
+    )
+    edinet.documents[_DOC] = _GOOD
+
+    find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, _RECOVERED_RUN)
+
+    assert _ingested(tmp_path) == {_DOC: _TODAY}
+
+
+# --- 独立レビューの O2〜O4 -----------------------------------------------------------------
+
+
+def _seed_after_outage_started(tmp_path: Path) -> None:
+    """12/1 の書類を、提出の後の走査(JST 12/2 10:00)で取り込めなかった cache。"""
+    _seed_cache(
+        tmp_path,
+        newest="2026-11-30",
+        oldest="2026-11-01",
+        updated_at=_OUTAGE_RUN,
+    )
+
+
+@pytest.mark.parametrize(
+    ("now", "ingested_on"),
+    [
+        (dt.datetime(2026, 12, 10, 14, 59, tzinfo=dt.UTC), dt.date(2026, 12, 10)),
+        (dt.datetime(2026, 12, 10, 15, 0, tzinfo=dt.UTC), dt.date(2026, 12, 11)),
+    ],
+    ids=["utc_14_59_is_jst_same_day", "utc_15_00_is_jst_next_day"],
+)
+def test_o2_first_ingested_on_is_the_jst_calendar_date(
+    tmp_path: Path, edinet: _Edinet, now: dt.datetime, ingested_on: dt.date
+) -> None:
+    _seed_after_outage_started(tmp_path)
+    edinet.add(_DOC)
+    edinet.documents[_DOC] = _GOOD
+
+    find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, now)
+
+    assert _ingested(tmp_path) == {_DOC: ingested_on}
+
+
+def test_o3_cache_with_exactly_one_scanned_day_is_incremental(
+    tmp_path: Path, edinet: _Edinet
+) -> None:
+    """走査済みの範囲が 1 日だけ(newest == oldest)の cache も、差分の走査として扱う。"""
+    _seed_cache(tmp_path, newest="2026-11-30", oldest="2026-11-30", updated_at=_OUTAGE_RUN)
+    edinet.add(_DOC)
+    edinet.documents[_DOC] = _GOOD
+
+    find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, _RECOVERED_RUN)
+
+    assert _ingested(tmp_path) == {_DOC: _TODAY}
+
+
+@pytest.mark.parametrize(
+    ("submit_day", "warned"),
+    [("2026-12-04", False), ("2026-12-03", True)],
+    ids=["submitted_7_days_ago", "submitted_8_days_ago"],
+)
+def test_o4_late_warning_only_when_submitted_more_than_7_days_ago(
+    tmp_path: Path,
+    edinet: _Edinet,
+    caplog: pytest.LogCaptureFixture,
+    submit_day: str,
+    warned: bool,
+) -> None:
+    _seed_cache(
+        tmp_path,
+        newest="2026-12-02",
+        oldest="2026-11-01",
+        updated_at=dt.datetime(2026, 12, 10, 1, 0, tzinfo=dt.UTC),
+    )
+    edinet.add(_DOC, day=submit_day)
+    edinet.documents[_DOC] = _GOOD
+
+    with caplog.at_level(logging.WARNING, logger=_FINDER_LOGGER):
+        find_extraordinary_reports(_source(tmp_path), _repo(tmp_path), _STOCK, _RECOVERED_RUN)
+
+    assert _ingested(tmp_path) == {_DOC: _TODAY}
+    assert (len(_late_warnings(caplog)) == 1) is warned
