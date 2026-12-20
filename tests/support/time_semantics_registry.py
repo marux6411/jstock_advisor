@@ -334,7 +334,7 @@ _REGISTRY: tuple[_Entry, ...] = (
     # (disclosure_check_service・finder を通す。src の時刻の扱いは変えていない)。T4 = 固定の
     # 日時と literal の期待値を新規に導入した。wall clock・freezegun は使わない(handler・CLI の
     # `dt.datetime.now` は固定の時刻へ差し替える)。可変の module-level state を持たないため、
-    # cohort の相手はいない(SOLO。先例 #926 / #603)。
+    # cohort の相手はいない(SOLO。先例 旧#926 / 旧#603)。
     _Entry(
         module="tests/unit/test_issue_15_disclosure_identity.py",
         triggers=("T3", "T4"),
@@ -402,6 +402,16 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:late_ingested_disclosures",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #22(重要開示の速報の claim の identity から prev を外す): T4 = 固定の日時(送信・
+    # claim の取得の時刻)と literal の期待値(content_hash・identity)を新規に導入した。src の
+    # 時刻の扱いは変えていない。wall clock・freezegun は使わない(`now` は引数で渡す)。可変の
+    # module-level state を持たないため、cohort の相手はいない(SOLO。先例 #15 / #20)。
+    _Entry(
+        module="tests/unit/test_issue_22_disclosure_claim_identity.py",
+        triggers=("T4",),
+        cohort="SOLO:disclosure_claim_identity",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -425,6 +435,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_21_beyond_limit_excerpts.py",
         "tests/unit/test_issue_32_edinet_uniform_outage.py",
         "tests/unit/test_issue_20_late_ingested_disclosures.py",
+        "tests/unit/test_issue_22_disclosure_claim_identity.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
