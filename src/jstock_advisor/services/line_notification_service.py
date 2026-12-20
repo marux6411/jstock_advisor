@@ -3507,8 +3507,8 @@ class LineNotificationService:
         欠落を作るため採らない(Issue #15 の設計 3節)。
 
         通知検証モード(VALIDATION)でも本メソッドへ到達する。そのときの抑止は
-        下の#109の注記のとおり(記録を書かないため、再送抑止の根拠は増えない)。
-        以前ここにあった「通知検証モード機能の対象外」という記述は、#109で
+        下の旧#109の注記のとおり(記録を書かないため、再送抑止の根拠は増えない)。
+        以前ここにあった「通知検証モード機能の対象外」という記述は、旧#109で
         handlerがexecution_modeを読むようになった後は誤りである(Issue #15 で削除)。
 
         ★ Issue #902: 重複の判定は**その銘柄・IMPORTANT_DISCLOSUREの送信記録の全件**
@@ -3521,6 +3521,21 @@ class LineNotificationService:
         するか」の範囲で、この比較の範囲ではない。content_hashに銘柄と書類の識別子が入るため、730日前に
         同じhashが成立するのは同一の開示であり、「同一開示は再送しない」という既存の契約の
         とおりである(識別子が欠けた場合は従来の式で、同じ日の同じ題名の開示は区別できない)。
+
+        ★ Issue #22(USER 決定 2026-12-04 の案 A): 送信の重複を止める claim の identity は
+        `v2|disclosure|{銘柄}|{content_hash}` で、直前の送信記録(prev)を含めない。
+        以前の v1 は `prev=<直前の記録の ID>` を含んでいたため、送信の直後に「送った」記録の
+        保存だけが失敗し、記録の無い間に同じ銘柄の別の書類が先に記録されると、次の実行で
+        prev が変わって最初の速報の claim と一致せず、**同じ速報が再送された**。重要開示の
+        速報には「同じ開示を正当に送り直す」場面が無い(同じ開示は記録の期間内は送らない)
+        ため、prev は再送の原因にしかならない。v2 では、同じ書類の claim は記録の有無に
+        関係なく同じになり、SENT の claim があれば送らずに記録だけを書き戻す(repair)。
+        版を v2 に上げたため、v1 の claim とは一致しない。反映の時点で「claim は SENT・記録は
+        無い」書類が速報の候補にあれば、1 回だけ再送されうる(USER 決定の問 2 で承認済み)。
+        推奨などほかの通知の identity(prev を含む)は変えていない。
+        限界: claim の保持は 30 日(`notification_claim_repository._CLAIM_TTL_SECONDS`)。
+        速報の候補になる期間は、公開から 7 日、または遅れて取り込んだ書類は取り込みから
+        7 日(Issue #20)で、どちらも 30 日より短いため、候補である間は repair で止まる。
 
         ★ 順序は挙動で固定されている: `lookup.undecidable`(過去の記録を読めなかった)を
         **先に**確認し、読めなかったときは全件比較へ進まず送らない(#279)。
@@ -3557,7 +3572,6 @@ class LineNotificationService:
         # Issue #902: 比較相手は直近1件ではなく、読めた送信記録の全件。
         if any(record.content_hash == content_hash for record in lookup.records):
             return False
-        latest = lookup.latest  # claim identityのprev(同時実行の二重送信防止)にだけ使う
 
         name_part = f" {stock_name}" if stock_name else ""
         lines = [
@@ -3577,7 +3591,8 @@ class LineNotificationService:
         lines.append(_DISCLAIMER)
         # Issue #17: claim identityは既存dedupと同じ「同一開示」のcontent_hash
         # (Issue #15 以降は銘柄+書類の識別子。欠けた場合は stock_code|published_at|title)
-        # +prev。prev は同時の実行の扱いのため変えない(Issue #15 の USER の決定 Q5)。
+        # Issue #22: prev は含めない(v2。docstring の Issue #22 の注記)。同じ書類は、
+        # 記録の保存だけが失敗した後や同時の実行でも、同じ claim になる。
         member = NotificationClaimMember(
             notification_id=str(uuid.uuid4()),
             notification_type=NotificationType.IMPORTANT_DISCLOSURE,
@@ -3586,9 +3601,8 @@ class LineNotificationService:
         )
         acquisition = _ClaimAcquisition(decision="disabled")
         if self._claims_enabled():
-            prev_log_id = latest.notification_id if latest is not None else "NONE"
             acquisition = self._acquire_send_claim(
-                identity=f"v1|disclosure|{stock_code}|{content_hash}|prev={prev_log_id}",
+                identity=f"v2|disclosure|{stock_code}|{content_hash}",
                 notification_type=NotificationType.IMPORTANT_DISCLOSURE,
                 scope=stock_code,
                 members=[member],

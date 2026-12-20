@@ -15,7 +15,8 @@
 - 移行 = M0: 旧い式の記録は見ない。反映後の最初の実行で、窓の中の送信済みの開示が
   1 回だけ再送されうる(このテストで件数を固定する)。
 - 速報の「開示日時」の行は変えない(提出日の 09:00 JST のまま)。
-- 同時の実行による二重送信は直さない(合格基準 2 から除く)。claim の identity の prev は触らない。
+- 同時の実行による二重送信は直さない(合格基準 2 から除く)。claim の identity の prev は、
+  この Issue では触らなかった(Issue #22 で、速報の claim の identity から prev を外した)。
 
 ## つなぎ方(合格基準 1)
 
@@ -519,7 +520,8 @@ def test_c2_claim_identity_distinguishes_documents_after_log_save_failure(
     """記録の保存だけ失敗した後(claim は SENT、記録は無い)でも、同じ日の別の書類は送る。
 
     claim の identity に識別(hash)が入るため、別の claim になる。identity から hash を
-    外すと、prev が同じ(どちらも NONE)ため、別の書類が送信済みと見なされて欠ける。
+    外すと、同じ銘柄の claim が 1 つになるため、別の書類が送信済みと見なされて欠ける
+    (Issue #22 の後の identity は `v2|disclosure|銘柄|hash` で、prev を含まない)。
     """
     world = _world(tmp_path, [])
     service = _service_failing_first_log_save(world)
