@@ -160,8 +160,8 @@ def _normalize_alarm_message(alarm_message: dict[str, Any], now: dt.datetime) ->
     AlarmName(deploy 時に固定される安定した文字列)を error_message とし、
     MetricName(Errors / Duration)を failure_type とする。
     failure_count / consecutive_days / is_ongoingはAlarm payload自体には無い情報のため
-    Noneのままにする(failure_countは、claim後にIncidentStateTrackerのoccurrence_countから
-    別途補う。#503から変更しない既存の挙動)。
+    Noneのままにする(Issue #29: 累計の通知の回数は、claim後にIncidentStateTrackerの
+    occurrence_countを別の項目として本文へ渡す。failure_countへは入れない)。
     """
     return IncidentSignal(
         source=_ALARM_METRIC_NAMESPACE_STAGE,
@@ -331,6 +331,24 @@ def _process_signal(signal: IncidentSignal, config: AppConfig, now: dt.datetime)
         raise line_failure
 
 
+def _first_seen_at(state: dict[str, Any] | None) -> dt.datetime | None:
+    """状態の記録の first_seen_at(UTC の ISO 文字列)を datetime にする(Issue #29)。
+
+    無い・読めない・timezone の無い値は None(本文の「初回」を括弧ごと出さない)。通知そのものを
+    失わないため、例外にしない。
+    """
+    raw = state.get("first_seen_at") if state else None
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return None
+    return value
+
+
 def _send_line(
     fingerprint: str,
     claim_token: str,
@@ -346,14 +364,15 @@ def _send_line(
     occurrence_count = int(state["occurrence_count"]) if state else 1
     occurred_at = signal.occurred_at
     require_timezone_aware(occurred_at)
-    # Internal payloadがfailure_countを明示している場合はそれを使う(reconciler等が
-    # 業務上の意味〔連続営業日数等〕を持つ値として計算済みのため)。無ければ、Alarm経路の
-    # 既存挙動どおりIncidentStateTrackerのoccurrence_countを使う。
-    failure_count = signal.failure_count if signal.failure_count is not None else occurrence_count
+    # Issue #29: 「その回の件数」(payload が明示したときだけ)と「累計の通知の回数」を分けて渡す。
+    # 以前は件数が無ければ累計の回数を件数へ入れていたため、利用者は失敗の件数と読んだ。
+    # どちらを本文に出すかは build_incident_message() が決める(HANDLED だけ件数を出す)。
     notice = IncidentNotice(
         job=resolve_incident_job(signal.job_name),
         occurred_at=occurred_at,
-        failure_count=failure_count,
+        failure_count=signal.failure_count,
+        occurrence_count=occurrence_count,
+        first_seen_at=_first_seen_at(state),
         consecutive_days=signal.consecutive_days,
         is_ongoing=signal.is_ongoing,
         failure_class=signal.failure_class,

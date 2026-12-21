@@ -412,6 +412,16 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:disclosure_claim_identity",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #29(異常の通知の文面): T4 = 固定の日時(発生時刻・初回の日時)と literal の期待値
+    # (JST の「時:分」「月/日」の境界)を新規に導入した。src の時刻の扱いは、表示の変換
+    # (初回の日時を JST の月/日へ)を足しただけで、業務の分岐は無い。wall clock・freezegun は
+    # 使わない。可変の module-level state を持たないため、cohort の相手はいない(SOLO。先例 #22)。
+    _Entry(
+        module="tests/unit/test_issue_29_incident_message_wording.py",
+        triggers=("T4",),
+        cohort="SOLO:incident_message_wording",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -436,6 +446,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_32_edinet_uniform_outage.py",
         "tests/unit/test_issue_20_late_ingested_disclosures.py",
         "tests/unit/test_issue_22_disclosure_claim_identity.py",
+        "tests/unit/test_issue_29_incident_message_wording.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

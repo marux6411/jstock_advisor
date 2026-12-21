@@ -15,16 +15,18 @@
       時刻・件数・日数・真偽値だけを、型と値の検査つきで受け取る(`bool` を件数として通さない等)。
     ・内部の関数名・job 名は `resolve_incident_job()` で列挙へ引くためだけに使い、**返り値にも
       本文にも残らない**。対応表に無い名前は、汎用の名称(`IncidentJob.OTHER`)へ落ちる。
-    ・本文は固定の文型(`_HEADLINE` + 対象 + 発生時刻 + 任意の件数・日数・継続中)だけで組み立てる。
+    ・本文は固定の文型(`_HEADLINE` + 対象 + 発生時刻 + 任意の件数・回数・日数・継続中)だけで
+      組み立てる。
 
 時刻は JST の「時:分」で表示する(内部の日時は UTC のまま渡す。`domain/jst.py`)。現在時刻は
 内部で取得しない(呼び出し側が `occurred_at` を渡す)。
 
-例:
+例(Issue #29。USER 決定 = 案 2):
 
-    ⚠️ 本番処理でエラーが発生しました。システム側で調査情報を記録しました。
+    ⚠️ 本番処理でエラーが発生しました。詳しい内容はシステムのログに残っています。
     対象: 買い候補チェック
     発生時刻: 08:03
+    同じエラーの通知: 3回目(初回 11/4)
 """
 
 from __future__ import annotations
@@ -36,8 +38,11 @@ from enum import StrEnum
 from jstock_advisor.domain.jst import require_timezone_aware, to_jst
 from jstock_advisor.domain.notification.incident_signal import FailureClass
 
-# UNHANDLED_FAILURE用(既存。変更しない)。HANDLED_FAILURE用は_HANDLED_HEADLINE。
-_HEADLINE = "⚠️ 本番処理でエラーが発生しました。システム側で調査情報を記録しました。"
+# UNHANDLED_FAILURE用。HANDLED_FAILURE用は_HANDLED_HEADLINE。
+# Issue #29(USER 決定 = 案 2): 以前の後半「システム側で調査情報を記録しました。」は GitHub Issue の
+# 自動起票を含意したが、本番は起票が無効で記録はどこにも作られない。起票の有効・無効によらず
+# 事実である「ログに残っています」へ替えた(各 Lambda のログ)。
+_HEADLINE = "⚠️ 本番処理でエラーが発生しました。詳しい内容はシステムのログに残っています。"
 # Issue #724: HANDLED_FAILUREはGitHub Issueを自動作成しないため、恒久記録を
 # 示唆する文言(「システム側で調査情報を記録しました」)を含めない中立的な文面。
 _HANDLED_HEADLINE = "⚠️ 本番処理の一部で問題が発生しました。"
@@ -351,6 +356,8 @@ class IncidentNotice:
 
     job: IncidentJob
     occurred_at: dt.datetime  # timezone-aware(内部は UTC のままでよい。表示時に JST へ変換する)
+    # Issue #29: その回に失敗した件数(payload が明示したときだけ)。本文には HANDLED_FAILURE の
+    # ときだけ「件数」として出す(UNHANDLED の件数は連続日数と同じ値か、累計の回数だった)。
     failure_count: int | None = None
     consecutive_days: int | None = None
     is_ongoing: bool | None = None
@@ -358,6 +365,11 @@ class IncidentNotice:
     # UNHANDLED_FAILURE(既定値)では本文は1バイトも変わらない(契約4)。
     failure_class: FailureClass = FailureClass.UNHANDLED_FAILURE
     content: IncidentContent | None = None
+    # Issue #29: 同じ異常の累計の通知の回数(状態の記録の occurrence_count)と、その異常が最初に
+    # 記録された日時(first_seen_at。timezone-aware)。UNHANDLED で連続日数が無いときだけ、
+    # 「同じエラーの通知: N回目(初回 M/D)」として出す。初回が無いときは括弧ごと出さない。
+    occurrence_count: int | None = None
+    first_seen_at: dt.datetime | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.job, IncidentJob):
@@ -373,6 +385,17 @@ class IncidentNotice:
             raise TypeError("failure_class must be a FailureClass")
         if self.content is not None and not isinstance(self.content, IncidentContent):
             raise TypeError("content must be an IncidentContent or None")
+        _require_count("occurrence_count", self.occurrence_count)
+        if self.first_seen_at is not None:
+            if not isinstance(self.first_seen_at, dt.datetime):
+                raise TypeError("first_seen_at must be a datetime or None")
+            require_timezone_aware(self.first_seen_at)
+
+
+def _month_day_jst(value: dt.datetime) -> str:
+    """JST の暦日の「月/日」(0 で埋めない。例 `11/4`)。年は出さない(USER 決定の文面どおり)。"""
+    jst = to_jst(value)
+    return f"{jst.month}/{jst.day}"
 
 
 def build_incident_message(notice: IncidentNotice) -> str:
@@ -382,6 +405,11 @@ def build_incident_message(notice: IncidentNotice) -> str:
     headline(`_HANDLED_HEADLINE`)を使い、「対象」の直後に「内容」行を
     追加する。UNHANDLED_FAILUREは`_HEADLINE`のまま、内容行も追加しない
     (契約4: 既存通知契約を不用意に変更しない)。
+
+    Issue #29(USER 決定): 行の出し分け。
+        HANDLED_FAILURE         「件数: N件」(その回の件数)。回数の行は出さない
+        UNHANDLED・連続日数あり 「連続日数」「継続中」だけ(同じ値の「件数」を重ねない)
+        UNHANDLED・連続日数なし 「同じエラーの通知: N回目(初回 M/D)」。「件数」は出さない
     """
     is_handled = notice.failure_class is FailureClass.HANDLED_FAILURE
     lines = [
@@ -391,8 +419,16 @@ def build_incident_message(notice: IncidentNotice) -> str:
     if is_handled and notice.content is not None:
         lines.append(f"内容: {notice.content.value}")
     lines.append(f"発生時刻: {to_jst(notice.occurred_at).strftime('%H:%M')}")
-    if notice.failure_count is not None:
-        lines.append(f"件数: {notice.failure_count}件")
+    if is_handled:
+        if notice.failure_count is not None:
+            lines.append(f"件数: {notice.failure_count}件")
+    elif notice.consecutive_days is None and notice.occurrence_count is not None:
+        first_seen = (
+            f"(初回 {_month_day_jst(notice.first_seen_at)})"
+            if notice.first_seen_at is not None
+            else ""
+        )
+        lines.append(f"同じエラーの通知: {notice.occurrence_count}回目{first_seen}")
     if notice.consecutive_days is not None:
         lines.append(f"連続日数: {notice.consecutive_days}日")
     if notice.is_ongoing is not None:

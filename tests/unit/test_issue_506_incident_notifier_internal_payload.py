@@ -9,6 +9,8 @@ builder/LINE)へ流すことの確認。USER決定(#506 issuecomment-5805278274)
     2 正規化後は、Alarm経路と完全に同じ関数(_process_signal)で処理され、二重実装がないこと
     3 Internal payloadのfailure_count/consecutive_days/is_ongoingが、そのまま
       IncidentNoticeへ伝わり、本文へ反映されること(occurrence_countで上書きされない)
+      ※ Issue #29(USER 決定): UNHANDLED の本文には「件数」を出さない。S-4・S-7 は
+        「連続日数」「継続中」だけを出し、Alarm 経路は累計の回数を「同じエラーの通知」で出す
     4 allowlist外のキー(stock_code等)を含めても、それらはIncidentSignalへ運ばれない
       (型で締める。IncidentSignalが対応するフィールドを持たない)
     5 reason_codeがfingerprintのerror_type/error_messageとして使われ、悪化(failure_count
@@ -155,7 +157,10 @@ def test_internal_payload_failure_count_is_not_overridden_by_occurrence_count(
     handler_module.handler(_sns_event(message), None)
 
     text = recording_line_client.sent[0]
-    assert "件数: 3件" in text
+    # Issue #29: S-4・S-7(連続日数あり)は「連続日数」「継続中」だけ。同じ値の「件数」と、
+    # 累計の回数の行は出さない。
+    assert "件数" not in text
+    assert "同じエラーの通知" not in text
     assert "連続日数: 3日" in text
     assert "継続中: はい" in text
 
@@ -163,7 +168,11 @@ def test_internal_payload_failure_count_is_not_overridden_by_occurrence_count(
 def test_alarm_path_still_uses_occurrence_count_unchanged(
     recording_line_client: _RecordingLineClient,
 ) -> None:
-    """★ 既存のAlarm経路の挙動(occurrence_countをfailure_countへ使う)が変わっていないこと。"""
+    """Alarm経路は累計の回数(occurrence_count)を本文へ出す。
+
+    Issue #29: 以前は「件数: N件」として出していた(failure_countへ入れていた)。今は
+    「同じエラーの通知: N回目(初回 M/D)」で出し、「件数」は出さない。
+    """
     alarm_message = {
         "AlarmName": "jstock-advisor-evaluation-errors",
         "NewStateValue": "ALARM",
@@ -177,7 +186,8 @@ def test_alarm_path_still_uses_occurrence_count_unchanged(
 
     handler_module.handler(_sns_event(alarm_message), None)
 
-    assert "件数: 1件" in recording_line_client.sent[0]
+    assert "同じエラーの通知: 1回目(初回 " in recording_line_client.sent[0]
+    assert "件数" not in recording_line_client.sent[0]
     assert "連続日数" not in recording_line_client.sent[0]
     assert "継続中" not in recording_line_client.sent[0]
 
