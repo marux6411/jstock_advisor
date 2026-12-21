@@ -108,7 +108,9 @@ def test_new_alarm_sends_line_and_marks_sent(recording_line_client: _RecordingLi
     assert result == {"processed": 1}
     assert len(recording_line_client.sent) == 1
     assert "対象: 過去の推奨の評価" in recording_line_client.sent[0]  # evaluation → IncidentJob
-    assert "件数: 1件" in recording_line_client.sent[0]  # occurrence_count = 1
+    # Issue #29: 累計の回数は「件数」ではなく「同じエラーの通知: N回目(初回 M/D)」で出す。
+    assert "同じエラーの通知: 1回目(初回 " in recording_line_client.sent[0]  # occurrence_count = 1
+    assert "件数" not in recording_line_client.sent[0]
 
     state = tracker.get_incident_state(_fingerprint_of(message))
     assert state["status"] == "SENT"
@@ -129,7 +131,11 @@ def test_line_body_is_exactly_the_builder_output_with_nothing_appended(
         IncidentNotice(
             job=resolve_incident_job(signal.job_name),
             occurred_at=signal.occurred_at,
-            failure_count=1,
+            # Issue #29: Alarm 経路は件数を持たない。累計の回数と初回は状態の記録から渡す。
+            occurrence_count=1,
+            first_seen_at=dt.datetime.fromisoformat(
+                tracker.get_incident_state(_fingerprint_of(message))["first_seen_at"]
+            ),
         )
     )
     assert recording_line_client.sent[0] == expected
@@ -215,7 +221,8 @@ def test_retry_after_line_push_failure_succeeds(monkeypatch: pytest.MonkeyPatch)
     handler_module.handler(_sns_event(message), None)  # SNS/Lambdaのretry相当
 
     assert len(fake.sent) == 1
-    assert "件数: 1件" in fake.sent[0]  # release済みなので初出扱い(occurrence_countは1から)
+    # release済みなので初出扱い(occurrence_countは1から)。Issue #29: 回数の行で出す。
+    assert "同じエラーの通知: 1回目(初回 " in fake.sent[0]
 
 
 def test_handler_uses_the_strict_line_constructor_not_the_cli_fallback(

@@ -37,7 +37,8 @@ from jstock_advisor.domain.notification.incident_signal import FailureClass
 
 _UTC = dt.UTC
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_HEADLINE = "⚠️ 本番処理でエラーが発生しました。システム側で調査情報を記録しました。"
+# Issue #29(USER 決定 = 案 2): 1 行目の後半を、起票の有無によらず事実の文へ替えた。
+_HEADLINE = "⚠️ 本番処理でエラーが発生しました。詳しい内容はシステムのログに残っています。"
 
 # ★ 本文に出してよい job の利用者向けの名称の、完全一致リスト(人がレビューして固定した集合)。
 # 検査側の allowlist は、`IncidentJob` から自動生成せず、ここから作る。列挙へ値を足しても、
@@ -68,7 +69,8 @@ _ALLOWLISTED = re.compile(
     rf"{re.escape(_HEADLINE)}\n"
     rf"対象: (?:{_LABELS})\n"
     r"発生時刻: [0-2]\d:[0-5]\d"
-    r"(?:\n件数: \d+件)?"
+    # Issue #29: UNHANDLED では「件数」を出さず、累計の通知の回数を出す(初回は JST の月/日)。
+    r"(?:\n同じエラーの通知: \d+回目(?:(初回 (?:1[0-2]|[1-9])/(?:3[01]|[12]\d|[1-9])))?)?"
     r"(?:\n連続日数: \d+日)?"
     r"(?:\n継続中: (?:はい|いいえ))?"
 )
@@ -100,11 +102,14 @@ def test_the_optional_items_are_added_only_when_given() -> None:
     full = build_incident_message(_notice(failure_count=3, consecutive_days=2, is_ongoing=True))
 
     assert "件数" not in bare and "連続日数" not in bare and "継続中" not in bare
-    assert full.endswith("件数: 3件\n連続日数: 2日\n継続中: はい")
+    # Issue #29: UNHANDLED では「件数」を出さない(連続日数と同じ値を重ねない)。
+    assert full.endswith("発生時刻: 08:03\n連続日数: 2日\n継続中: はい")
+    assert "件数" not in full
     _assert_allowlisted(bare)
     _assert_allowlisted(full)
     assert build_incident_message(_notice(is_ongoing=False)).endswith("継続中: いいえ")
-    assert build_incident_message(_notice(failure_count=0)).endswith("件数: 0件")  # 0 も出す
+    handled_zero = _notice(failure_count=0, failure_class=FailureClass.HANDLED_FAILURE)
+    assert build_incident_message(handled_zero).endswith("件数: 0件")  # 0 も出す(HANDLED)
 
 
 @pytest.mark.parametrize(
@@ -131,7 +136,8 @@ def test_unhandled_failure_body_is_byte_for_byte_unchanged() -> None:
     """契約4: UNHANDLED_FAILURE(既定値)の本文は1バイトも変わらない。"""
     text = build_incident_message(_notice())
     assert text == f"{_HEADLINE}\n対象: 買い候補チェック\n発生時刻: 08:03"
-    assert "内容" not in text
+    # Issue #29: 新しい 1 行目は「詳しい内容は…」を含むため、「内容」行の有無は行頭で見る。
+    assert "\n内容: " not in text
 
 
 def test_handled_failure_uses_neutral_headline_and_adds_content_line() -> None:
@@ -906,6 +912,9 @@ def test_the_notice_has_no_free_text_field() -> None:
         # いずれも列挙(FailureClass/IncidentContent)であり自由文字列ではない。
         "failure_class": "FailureClass",
         "content": "IncidentContent | None",
+        # Issue #29: 累計の通知の回数と、その異常の初回の日時(どちらも自由文字列ではない)。
+        "occurrence_count": "int | None",
+        "first_seen_at": "dt.datetime | None",
     }
     assert not any("str" in annotation for annotation in fields.values())
 
@@ -926,6 +935,12 @@ def test_the_notice_has_no_free_text_field() -> None:
         ({"consecutive_days": -1}, ValueError),
         ({"is_ongoing": 1}, TypeError),  # 真偽値だけ
         ({"is_ongoing": "yes"}, TypeError),
+        # Issue #29
+        ({"occurrence_count": True}, TypeError),
+        ({"occurrence_count": "3"}, TypeError),
+        ({"occurrence_count": -1}, ValueError),
+        ({"first_seen_at": "2026-11-04T00:00:00+00:00"}, TypeError),
+        ({"first_seen_at": dt.datetime(2026, 11, 4, 0, 0)}, ValueError),  # naive は不可
     ],
 )
 def test_the_notice_rejects_anything_outside_the_allowed_types(

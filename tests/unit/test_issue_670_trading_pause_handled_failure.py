@@ -470,6 +470,9 @@ def test_the_line_body_shows_the_display_name_and_the_content_without_internal_n
     assert "対象: LINE の応答\n" in body
     assert "内容: " in body
     assert "システム側で調査情報を記録しました" not in body  # 恒久記録を示唆する固定文言は出さない
+    # Issue #29: UNHANDLED の 1 行目から旧い文言が消えたため、上の検査だけでは HANDLED と
+    # UNHANDLED の見分けにならない。HANDLED の中立の 1 行目であることを直接確かめる。
+    assert body.startswith("⚠️ 本番処理の一部で問題が発生しました。\n")
     # 内部の名前・reason code・段階名は本文に出ない
     for internal in ("line-webhook", "LINE_WEBHOOK", "TRADING_PAUSE", "CONFIG_FETCH"):
         assert internal not in body
