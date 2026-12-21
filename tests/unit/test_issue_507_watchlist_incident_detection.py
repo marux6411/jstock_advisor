@@ -200,6 +200,8 @@ def test_fetch_watchlist_worker_metrics_builds_expected_metric_data_queries(
         "oldest_message_age": [601.0, 602.0, 603.0],
         "throttles": [5.0],
         "invocations": [100.0],
+        # Issue #28: 消えた数は最古の経過の点へ揃えて返す。応答に無ければ 0(進んでいない)。
+        "messages_deleted": [0.0, 0.0, 0.0],
     }
     assert captured["ScanBy"] == "TimestampAscending"
     queries = {q["Id"]: q for q in captured["MetricDataQueries"]}

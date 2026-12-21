@@ -94,6 +94,7 @@ markers = [
   "cohort_solo_late_ingested_disclosures: 遅れて取り込んだ臨時報告書の速報の対象(JSTの暦日の7日・90日)のsolo cohort(Issue #20 / 旧#145)",
   "cohort_solo_disclosure_claim_identity: 重要開示の速報のclaimのidentity(prev なしのv2)と記録の保存だけ失敗した後の再送の抑止(固定clock)のsolo cohort(Issue #22 / 旧#145)",
   "cohort_solo_incident_message_wording: 異常の通知の文面(初回の日時の JST の月/日・発生時刻の境界。固定clock)のsolo cohort(Issue #29 / 旧#145)",
+  "cohort_solo_watchlist_backlog_progress: ウォッチリストの処理待ちの滞留の判定(消えた数を最古の経過の点と timestamp で揃える。固定clock)のsolo cohort(Issue #28 / 旧#145)",
   "real_market_calendar: 市場休場日gate(_market_holiday)を実カレンダーで検証するテスト。既定は営業日扱い(Issue #440)",
 ]
 

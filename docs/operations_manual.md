@@ -3383,6 +3383,20 @@ aws dynamodb get-item --table-name jstock-batch_runs \
 - 読み方の基準は 4.1 の状態遷移: `COMPLETED`(`execution_result = NORMAL`)が正常。`ABORTED` / `DISPATCH_FAILED` / `FINALIZE_FAILED` / `TIMED_OUT` / `COMPLETED_WITH_NOTIFICATION_FAILURE` は終端だが異常(4.1 の各説明を読む)。`DISPATCHING` / `RUNNING` / `FINALIZING` / `TIMEOUT_FINALIZING` は処理中、または止まっている可能性がある(長時間 `updated_at` が動かなければ、毎時の reconciler が処理する。バッチの仕組み)。
 - 検証: このコマンドの構文と観測用 role での `GetItem` の許可は、存在しない `batch_id` を指定して、エラーにならず空の応答になることを確認した(2026-09-21)。実際の項目の中身は読んでいない。
 
+**処理待ちの滞留の通知(S-6)を受けたとき(Issue #28、2026-12-22追加)**: 対象が「ウォッチリスト自動追加」の通知のうち、処理待ちの滞留によるもの(`reason_code = watchlist_queue_backlog`)は、毎時の reconciler が次の条件で出す(同じ日には 1 回まで)。
+
+- ウォッチリストの worker の処理待ちキューの `ApproximateAgeOfOldestMessage`(最も古いメッセージの経過秒数。5 分ごとの Maximum)が、直近 3 点(15 分)続けて **600 秒を超え**、**かつ**同じ 3 点の `NumberOfMessagesDeleted`(処理済みで消えた数。5 分ごとの Sum)の合計が **0**(処理が進んでいない)。消えた数のデータ点が無い・最古の経過の点と時刻が合わないときは 0 とみなす(検知の側に倒す)。
+- ただし、最古の経過が直近 3 点続けて **3,600 秒(上限)を超えた**ときは、処理が進んでいても通知する(異常に遅い)。
+- 処理が進んでいれば、600 秒を超えていても通知しない。平日の朝 6 時のバッチ(約 1,500 件)は正常でも 25〜50 分かかり、最古の経過が 600 秒を超えるため、以前はこれで通知されていた(#24 の観測)。
+
+確認の観点(read-only):
+
+1. 同じ朝のウォッチリストのバッチが終端したかを、上の get-item で読む。`COMPLETED` / `NORMAL` なら、滞留はその後に解消している。
+2. 24節の `get-metric-statistics` と同じ形で、`ApproximateAgeOfOldestMessage`(Maximum)と `NumberOfMessagesDeleted`(Sum)を period 300 で読む。消えた数が 0 の点が続いていれば、worker が止まっている(27.3.1 で worker の `Errors` / `Throttles` を読む)。消えた数があり、最古の経過が 3,600 秒を超えていれば、処理が遅い。
+3. 一部のメッセージだけが失敗し続ける場合は DLQ に入り、DLQ の Alarm が別に拾う(24節)。
+
+キュー名・ARN・account はここに書かない。
+
 ### 27.4 「Errors が止まった = 復旧」ではない
 
 Errors が 0 に戻っても、次を**別々に**確認するまでは、復旧したと書かない。
