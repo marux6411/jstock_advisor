@@ -17,6 +17,8 @@
    欠けないときは出さない。
 5. 今の語彙の、各語の抜粋の長さの合計が 1,400 文字以下である。
 6. #20 の「初めて取り込んだ日」は、作り直しの成否で変わらない。
+7. #34 を戻したコードが新しい項目を読めず、cache を失って走査し直しても、同じ書類の速報を
+   送り直さない(MANAGER の diff レビューの条件 D1)。
 
 値は全て架空(書類番号・本文・語)。銘柄コードはテストの既定値。
 """
@@ -50,6 +52,7 @@ from jstock_advisor.infrastructure.edinet.types import (
     EdinetListResult,
 )
 from jstock_advisor.services.provider_factory import disclosure_risk_vocabulary
+from tests.unit import test_issue_20_late_ingested_disclosures as t20
 
 _STOCK_CODE = "2914"
 _SEC_CODE = "29140"
@@ -443,3 +446,47 @@ def test_current_vocabulary_fits_in_the_excerpt_limit() -> None:
 
     assert _EXCERPTS_TOTAL_LIMIT == 1400, "上限の値を変えている(設計では変えない)"
     assert total <= _EXCERPTS_TOTAL_LIMIT, f"語彙の抜粋の合計 {total} 文字が上限を超える"
+
+
+# --- 戻したときの速報の重複(MANAGER の承認 7434544981・diff レビューの条件 D1) ----------
+#
+# #34 を戻したコードは、新しい項目(rebuild_failure_count)を持つ記録を読めない(extra="forbid")。
+# この cache は LENIENT なので、読めない銘柄は「cache が無い」として最初から走査し直す。
+# 走査し直して同じ書類を再び取り込んでも、速報は送り直さないこと(重複防止の記録は finder の
+# cache とは別)を、finder → provider → service → 通知 → 記録を実物でつないで確かめる。
+# 部品は #20 のテストのもの(EDINET の代役・LINE の代役・通知の記録の保存先)を使う。
+
+_LATER_SAME_DAY = t20._OUTAGE_RUN + dt.timedelta(hours=1)  # JST 2026-12-02(水)11:00
+_NEXT_DAY = t20._OUTAGE_RUN + dt.timedelta(days=1)  # JST 2026-12-03(木)10:00
+
+edinet = t20.edinet  # EDINET API の代役の fixture
+
+
+def _make_cache_unreadable(tmp_path: Path) -> None:
+    """記録に、今の型が知らない項目を足す(戻したコードが新しい項目を読めないのと同じ形)。"""
+    store_file = tmp_path / "cache" / "edinet_disclosure_cache.json"
+    caches = json.loads(store_file.read_text(encoding="utf-8"))
+    for cache in caches:
+        for record in cache["records"]:
+            record["unknown_field"] = 1
+    store_file.write_text(json.dumps(caches), encoding="utf-8")
+
+
+def test_rescan_after_unreadable_cache_does_not_resend_the_alert(
+    tmp_path: Path, edinet: t20._Edinet
+) -> None:
+    edinet.add(t20._DOC)  # 提出 2026-12-01(火)。キーワードを含む(架空)
+    edinet.documents[t20._DOC] = t20._GOOD
+    line = t20._FakeLineClient()
+
+    assert t20._run(tmp_path, line, t20._OUTAGE_RUN) == (1, 1)
+    assert len(line.sent) == 1
+
+    _make_cache_unreadable(tmp_path)
+    assert t20._repo(tmp_path).get(t20._STOCK) is None, "cache を読めない状態になっていない"
+
+    # 走査し直して同じ書類を再び取り込み、速報の対象になるが、送らない。
+    assert t20._run(tmp_path, line, _LATER_SAME_DAY) == (1, 0)
+    assert [r.doc_id for r in t20._records(tmp_path)] == [t20._DOC], "走査し直していない"
+    assert t20._run(tmp_path, line, _NEXT_DAY) == (1, 0)
+    assert len(line.sent) == 1, "cache を失った後の走査で、同じ速報を送り直している"
