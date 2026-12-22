@@ -3393,7 +3393,10 @@ aws dynamodb get-item --table-name jstock-batch_runs \
 
 1. 同じ朝のウォッチリストのバッチが終端したかを、上の get-item で読む。`COMPLETED` / `NORMAL` なら、滞留はその後に解消している。
 2. 24節の `get-metric-statistics` と同じ形で、`ApproximateAgeOfOldestMessage`(Maximum)と `NumberOfMessagesDeleted`(Sum)を period 300 で読む。消えた数が 0 の点が続いていれば、worker が止まっている(27.3.1 で worker の `Errors` / `Throttles` を読む)。消えた数があり、最古の経過が 3,600 秒を超えていれば、処理が遅い。
-3. 一部のメッセージだけが失敗し続ける場合は DLQ に入り、DLQ の Alarm が別に拾う(24節)。
+3. 一部のメッセージだけが失敗し続け、ほかが進んでいる間は、S-6 では通知しない。失敗するメッセージは、最初の受信から受信 3 回の間(可視性タイムアウト 1,080 秒 × 3。約 54 分)処理待ちキューに残った後に移るため、最古の経過が上限 3,600 秒を 3 点続けて超えるのは、最初の受信の前に長く待った場合に限られる。この場合に何が拾うかは次のとおり。
+   - **worker の `Errors` の Alarm**(15 分の合計が 1 以上で鳴る。通知の対象は「ウォッチリスト自動追加」)。メッセージが worker の実行ごと失敗する(時間切れ・評価の外の例外)たびに `Errors` が増える。評価の中の例外は、その場で `FAILED`(`UNEXPECTED_ERROR`)として確定し、メッセージは再試行されない(この場合はキューに残らない)。
+   - 受信 3 回で失敗したメッセージは、**作業用のキュー**(24.2 のとおり DLQ ではない)へ移り、terminal failure handler が自動で消費して `FAILED`(`SQS_MAX_RECEIVE_EXCEEDED`)として確定する。**DLQ の Alarm が拾うのは、この handler 自体が 3 回失敗したときだけ**であり、失敗し続けるメッセージそのものは DLQ に入らない。
+   - `FAILED` に確定した数は、バッチの終端で数える。終端の失敗(この経路を含む)が対象の 5%(設定 `max_terminal_failure_rate_pct`)を超えれば `ABORTED`(`execution_result = EXCESSIVE_TERMINAL_FAILURES`)となり、ウォッチリストへの追加と LINE の結果の通知は行わない。この終端を知らせる通知は別に無い(上の get-item で読む)。5% 以下なら `COMPLETED` のままで、LINE の結果の通知の「データ未検出」の件数に、ほかの理由と区別されずに入る。
 
 キュー名・ARN・account はここに書かない。
 
