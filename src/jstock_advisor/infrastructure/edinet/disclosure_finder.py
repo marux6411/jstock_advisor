@@ -97,6 +97,10 @@ class EdinetDisclosureRecord(BaseModel):
     # 書類・初めての銘柄の走査・走査されなかった期間の書類・cache を読めずに遡った走査・以前の
     # 記録)。一度入れた値は変えない(作り直しでも引き継ぐ)。
     first_ingested_on: dt.date | None = None
+    # Issue #34: 語彙の作り直しに続けて失敗した回数(取得・取り出しのどちらの失敗も数える)。
+    # 作り直しの候補を、この回数の少ない順に並べる(失敗し続ける記録が、ほかの記録の作り直しを
+    # 妨げないように)。作り直しに成功すると記録を新しく作るので 0 に戻る。
+    rebuild_failure_count: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_empty_issue_21_fields(
@@ -105,6 +109,8 @@ class EdinetDisclosureRecord(BaseModel):
         """Issue #21: 抜粋が空・hash が None のときは、保存の JSON にキーを出さない。
 
         Issue #20: `first_ingested_on` が None のときも同じく出さない。
+
+        Issue #34: `rebuild_failure_count` が 0 のときも同じく出さない。
 
         語彙を渡さない呼出し(以前と同じ動作)の記録は、以前のコードと同じ形のまま保存する
         (以前のコードは `extra="forbid"` のため、これらのキーを持つ記録を読めない)。
@@ -116,6 +122,8 @@ class EdinetDisclosureRecord(BaseModel):
             data.pop("vocabulary_hash", None)
         if self.first_ingested_on is None:
             data.pop("first_ingested_on", None)
+        if self.rebuild_failure_count == 0:
+            data.pop("rebuild_failure_count", None)
         return data
 
 
@@ -262,9 +270,35 @@ def build_beyond_limit_excerpts(full_text: str, vocabulary: Sequence[str]) -> li
     - 出現の前 30 文字から 80 文字を取る。重なる・接する抜粋はつなぐ。出現の順に並べる。
     - 合計は 1,400 文字まで(超えた分は切る)。全文が 2000 文字以下なら空。
     """
+    return _build_beyond_limit_excerpts_with_shortfall(full_text, vocabulary)[0]
+
+
+@dataclass(frozen=True)
+class _ExcerptShortfall:
+    """Issue #34: 抜粋の合計の上限(1,400 文字)で欠けた分の数(語・本文は持たない)。
+
+    - truncated: 一部だけが入った抜粋の数
+    - dropped: 全く入らなかった抜粋の数
+    - missing_words: 上限で欠けたため、概要にも抜粋にも無くなった語の数
+    """
+
+    truncated: int = 0
+    dropped: int = 0
+    missing_words: int = 0
+
+    @property
+    def exceeded(self) -> bool:
+        return self.truncated > 0 or self.dropped > 0
+
+
+def _build_beyond_limit_excerpts_with_shortfall(
+    full_text: str, vocabulary: Sequence[str]
+) -> tuple[list[str], _ExcerptShortfall]:
+    """Issue #34: `build_beyond_limit_excerpts` と同じ抜粋と、上限で欠けた分の数を返す。"""
     if len(full_text) <= _MAX_SUMMARY_LENGTH:
-        return []
+        return [], _ExcerptShortfall()
     spans: list[tuple[int, int]] = []
+    words: list[str] = []
     for word in dict.fromkeys(w for w in vocabulary if w):
         position = full_text.find(word, max(_MAX_SUMMARY_LENGTH - len(word) + 1, 0))
         if position < 0:
@@ -272,6 +306,7 @@ def build_beyond_limit_excerpts(full_text: str, vocabulary: Sequence[str]) -> li
         start = max(position - _EXCERPT_CHARS_BEFORE_WORD, 0)
         end = min(max(start + _EXCERPT_LENGTH, position + len(word)), len(full_text))
         spans.append((start, end))
+        words.append(word)
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -279,14 +314,26 @@ def build_beyond_limit_excerpts(full_text: str, vocabulary: Sequence[str]) -> li
         else:
             merged.append((start, end))
     excerpts: list[str] = []
+    truncated = 0
+    dropped = 0
     remaining = _EXCERPTS_TOTAL_LIMIT
     for start, end in merged:
         if remaining <= 0:
-            break
+            dropped += 1
+            continue
         piece = full_text[start:end][:remaining]
+        if len(piece) < end - start:
+            truncated += 1
         excerpts.append(piece)
         remaining -= len(piece)
-    return excerpts
+    if truncated == 0 and dropped == 0:
+        return excerpts, _ExcerptShortfall()
+    # 読む側は「概要 + 抜粋」から語を探す。どちらにも無くなった語だけを、欠けた語と数える。
+    summary = full_text[:_MAX_SUMMARY_LENGTH]
+    missing_words = sum(
+        1 for word in words if word not in summary and not any(word in piece for piece in excerpts)
+    )
+    return excerpts, _ExcerptShortfall(truncated, dropped, missing_words)
 
 
 def summary_with_beyond_limit_excerpts(record: EdinetDisclosureRecord) -> str:
@@ -317,14 +364,28 @@ def _new_record(
     vocabulary_hash: str | None,
     *,
     first_ingested_on: dt.date | None,
+    stock_code: str,
 ) -> EdinetDisclosureRecord:
+    excerpts: list[str] = []
+    if vocabulary is not None:
+        excerpts, shortfall = _build_beyond_limit_excerpts_with_shortfall(full_text, vocabulary)
+        if shortfall.exceeded:
+            # Issue #34: 上限で欠けたことを、識別子と件数だけで残す(語・本文は出さない)。
+            logger.warning(
+                "edinet disclosure excerpts over limit stock_code=%s doc_id=%s "
+                "truncated=%d dropped=%d missing_words=%d limit=%d",
+                stock_code,
+                doc_id,
+                shortfall.truncated,
+                shortfall.dropped,
+                shortfall.missing_words,
+                _EXCERPTS_TOTAL_LIMIT,
+            )
     return EdinetDisclosureRecord(
         doc_id=doc_id,
         submit_date=submit_date,
         summary=full_text[:_MAX_SUMMARY_LENGTH],
-        beyond_limit_excerpts=(
-            build_beyond_limit_excerpts(full_text, vocabulary) if vocabulary is not None else []
-        ),
+        beyond_limit_excerpts=excerpts,
         vocabulary_hash=vocabulary_hash,
         first_ingested_on=first_ingested_on,
     )
@@ -538,6 +599,7 @@ def find_extraordinary_reports(
                     risk_vocabulary,
                     current_hash,
                     first_ingested_on=first_ingested_on,
+                    stock_code=stock_code,
                 )
             )
             known_doc_ids.add(entry.doc_id)
@@ -725,14 +787,19 @@ def _rebuild_for_vocabulary(
     ZIP を取り直して抜粋を作る。1 回の実行で 10 件まで(提出日の新しい順。残りは次の実行)。
     取り直しに失敗した記録は今の記録を残し、WARNING を出す。その日を未完了にはしない
     (新しい書類の取得ではなく、既にある記録の作り直しのため)。
+
+    Issue #34: 失敗した記録は失敗の回数を 1 増やし、候補の並びの後ろへ回す(回数の少ない順)。
+    1 回の実行で取り直すのは 10 件のまま(失敗があっても、追加で試さない)。
     """
+    # Issue #34: 失敗の回数の少ない順、同じ回数なら提出日の新しい順(同じ日なら書類番号の
+    # 降順)。失敗し続ける記録は、まだ失敗していない記録の後ろへ回る。
     candidates = sorted(
         (
             r
             for r in records
             if r.vocabulary_hash != current_hash and r.submit_date >= today - _REBUILD_LOOKBACK
         ),
-        key=lambda r: (r.submit_date, r.doc_id),
+        key=lambda r: (-r.rebuild_failure_count, r.submit_date, r.doc_id),
         reverse=True,
     )[:_REBUILD_LIMIT_PER_RUN]
     if not candidates:
@@ -744,11 +811,16 @@ def _rebuild_for_vocabulary(
         if download.succeeded and download.payload is not None:
             full_text, _reason = _extract_reason_text_with_reason(download.payload)
         if full_text is None:
+            # Issue #34: 取得・取り出しのどちらの失敗も数える(MANAGER の判断 1 = 案 A)。
+            # 記録は組み立て直さず、回数だけを変える(概要・抜粋・hash・初めて取り込んだ日を保つ)。
+            failures = record.rebuild_failure_count + 1
+            rebuilt[record.doc_id] = record.model_copy(update={"rebuild_failure_count": failures})
             logger.warning(
-                "edinet disclosure rebuild failed stock_code=%s doc_id=%s "
+                "edinet disclosure rebuild failed stock_code=%s doc_id=%s failures=%d "
                 "(kept the existing record without excerpts)",
                 stock_code,
                 record.doc_id,
+                failures,
             )
             continue
         # Issue #20: 作り直しは新しい取り込みではないので、初めて取り込んだ日を引き継ぐ。
@@ -759,6 +831,7 @@ def _rebuild_for_vocabulary(
             vocabulary,
             current_hash,
             first_ingested_on=record.first_ingested_on,
+            stock_code=stock_code,
         )
     return [rebuilt.get(r.doc_id, r) for r in records]
 

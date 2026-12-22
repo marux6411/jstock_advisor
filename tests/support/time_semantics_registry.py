@@ -433,6 +433,17 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:watchlist_backlog_progress",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #34(作り直しの公平性と、抜粋の上限の可視性): T3 = 時刻由来の値(作り直しの対象の
+    # 提出日 30 日以内。今日の JST の暦日)で分岐する consumer(disclosure_finder)。T4 = 固定の
+    # 日時と literal の期待値を新規に導入した。wall clock・freezegun は使わない(finder の `now`
+    # は引数で渡す)。可変の module-level state を持たないため、cohort の相手はいない(SOLO。
+    # 先例 #21・#32)。
+    _Entry(
+        module="tests/unit/test_issue_34_rebuild_fairness_and_excerpt_limit.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:rebuild_fairness_and_excerpt_limit",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -459,6 +470,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_22_disclosure_claim_identity.py",
         "tests/unit/test_issue_29_incident_message_wording.py",
         "tests/unit/test_issue_28_watchlist_backlog_progress.py",
+        "tests/unit/test_issue_34_rebuild_fairness_and_excerpt_limit.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
