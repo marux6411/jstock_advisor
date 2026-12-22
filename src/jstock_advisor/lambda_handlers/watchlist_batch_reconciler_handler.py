@@ -257,11 +257,20 @@ _QUEUE_BACKLOG_THRESHOLD_SECONDS = 600
 _QUEUE_BACKLOG_SUSTAINED_DATAPOINTS = 3
 _QUEUE_BACKLOG_METRIC_PERIOD_SECONDS = 300
 _QUEUE_BACKLOG_LOOKBACK_MINUTES = 20
+# Issue #28(USER 決定 = 案 B。#28 issuecomment-7402738932): 600 秒超 × 3 点でも、同じ 3 点の
+# 間に処理が進んでいれば(SQS NumberOfMessagesDeleted の合計 > 0)滞留とみなさない。
+# 平常の朝のバッチ(約 1,500 件を 25〜50 分で処理)は最古の経過が 600 秒を超えるため、
+# 以前は正常に完了する日でも通知されていた。ただし最古が上限(3,600 秒)を超える状態が
+# 3 点続けば、進んでいても「異常に遅い」として通知する。
+_QUEUE_BACKLOG_CEILING_SECONDS = 3600
 _DELETION_ZERO_STREAK_THRESHOLD_DAYS = 3
 
 _METRIC_ID_OLDEST_MESSAGE_AGE = "oldest_message_age"
 _METRIC_ID_THROTTLES = "throttles"
 _METRIC_ID_INVOCATIONS = "invocations"
+# Issue #28: 最古の経過と同じ点(同じ timestamp)へ揃えた、処理済みで消えた数。
+# `_fetch_watchlist_worker_metrics` が揃えて返す(長さ・順は最古の経過と同じ)。
+_METRIC_ID_MESSAGES_DELETED = "messages_deleted"
 
 # dispatchの平日Scheduleはcron(0 6 ? * MON-FRI *) JST(infra/template.yaml
 # WeekdayMorning)。reconciler自身はrate(1 hour)で起動時刻の固定アンカーを持たない
@@ -475,8 +484,33 @@ def _sorted_values_ascending_by_timestamp(result: dict[str, Any]) -> list[float]
     return [value for _timestamp, value in paired]
 
 
+def _deleted_aligned_to_oldest(
+    oldest_result: dict[str, Any] | None, deleted_result: dict[str, Any] | None
+) -> list[float]:
+    """Issue #28: 消えた数を、最古の経過の各点と**同じ timestamp** で突き合わせて返す。
+
+    返り値は最古の経過(timestamp 昇順)と同じ長さ・同じ順。同じ timestamp の点が無い
+    ときは 0(= 進んでいない。検知の側に倒す)。末尾から数で取ると、データ点の欠けや
+    余分で最古の経過の点とずれるため、数では揃えない(#28 調査 issuecomment-7544780172)。
+    """
+    if oldest_result is None:
+        return []
+    oldest_timestamps = sorted(oldest_result.get("Timestamps") or [])
+    deleted_by_timestamp: dict[Any, float] = {}
+    if deleted_result is not None:
+        deleted_by_timestamp = dict(
+            zip(
+                deleted_result.get("Timestamps") or [],
+                deleted_result.get("Values") or [],
+                strict=True,
+            )
+        )
+    return [float(deleted_by_timestamp.get(timestamp, 0.0)) for timestamp in oldest_timestamps]
+
+
 def _fetch_watchlist_worker_metrics(now: dt.datetime) -> dict[str, list[float]]:
-    """S-6: SQS OldestMessageAge(判定対象)・Lambda Throttles/Invocations
+    """S-6: SQS OldestMessageAge(判定対象)・SQS NumberOfMessagesDeleted(Issue #28。
+    処理が進んでいるかの判定)・Lambda Throttles/Invocations
     (throttle_rate計算用の補助指標)を1回のGetMetricDataでまとめて取得する
     (副作用あり: CloudWatchへの読み取り専用API呼び出し。書き込みは一切行わない)。
 
@@ -521,6 +555,20 @@ def _fetch_watchlist_worker_metrics(now: dt.datetime) -> dict[str, list[float]]:
                 "ReturnData": True,
             },
             {
+                # Issue #28: 最古の経過と同じ Period・同じ窓で読む(timestamp を揃えるため)。
+                "Id": _METRIC_ID_MESSAGES_DELETED,
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/SQS",
+                        "MetricName": "NumberOfMessagesDeleted",
+                        "Dimensions": [{"Name": "QueueName", "Value": queue_name}],
+                    },
+                    "Period": _QUEUE_BACKLOG_METRIC_PERIOD_SECONDS,
+                    "Stat": "Sum",
+                },
+                "ReturnData": True,
+            },
+            {
                 "Id": _METRIC_ID_THROTTLES,
                 "MetricStat": {
                     "Metric": {
@@ -556,10 +604,19 @@ def _fetch_watchlist_worker_metrics(now: dt.datetime) -> dict[str, list[float]]:
         ScanBy="TimestampAscending",
     )
     metrics: dict[str, list[float]] = {}
+    results_by_id: dict[str, dict[str, Any]] = {}
     for result in response.get("MetricDataResults", []):
         metric_id = result.get("Id")
-        if metric_id is not None:
+        if metric_id is None:
+            continue
+        results_by_id[metric_id] = result
+        if metric_id != _METRIC_ID_MESSAGES_DELETED:
             metrics[metric_id] = _sorted_values_ascending_by_timestamp(result)
+    # Issue #28: 消えた数は、最古の経過の点へ timestamp で揃えたものだけを返す。
+    metrics[_METRIC_ID_MESSAGES_DELETED] = _deleted_aligned_to_oldest(
+        results_by_id.get(_METRIC_ID_OLDEST_MESSAGE_AGE),
+        results_by_id.get(_METRIC_ID_MESSAGES_DELETED),
+    )
     return metrics
 
 
@@ -569,6 +626,10 @@ def _detect_watchlist_queue_backlog(
     """S-6: SQS OldestMessageAgeが直近3 datapoint(Period=300秒=15分)連続で
     600秒を超えていることを検知する(USER決定どおり。瞬間的な超過だけでは
     incident化しない)。
+
+    Issue #28(USER 決定 = 案 B): 同じ 3 点の間に処理が進んでいれば(消えた数の合計 > 0)
+    滞留とみなさない。消えた数が無い・揃わない入力は 0(進んでいない)とみなす。
+    ただし最古が `_QUEUE_BACKLOG_CEILING_SECONDS` を 3 点続けて超えれば、進んでいても検知する。
 
     throttle_rate(watchlist-workerのThrottles/Invocations比率)は補助指標として
     ログにのみ出す(#132 H-30のallowlistに比率を運ぶフィールドが無いため、SNS
@@ -598,6 +659,21 @@ def _detect_watchlist_queue_backlog(
     if len(recent) < _QUEUE_BACKLOG_SUSTAINED_DATAPOINTS:
         return None
     if not all(value > _QUEUE_BACKLOG_THRESHOLD_SECONDS for value in recent):
+        return None
+    beyond_ceiling = all(value > _QUEUE_BACKLOG_CEILING_SECONDS for value in recent)
+    deleted = metrics.get(_METRIC_ID_MESSAGES_DELETED, [])
+    # 揃っていない(長さが違う)消えた数は使わない(進んでいない = 検知の側)。
+    recent_deleted = (
+        deleted[-_QUEUE_BACKLOG_SUSTAINED_DATAPOINTS:] if len(deleted) == len(datapoints) else []
+    )
+    deleted_sum = sum(recent_deleted)
+    if not beyond_ceiling and deleted_sum > 0:
+        logger.info(
+            "watchlist reconciler: S-6 最古の経過は閾値超過だが、同じ%d点で処理が進んでいる"
+            "(消えた数=%.0f)ため滞留とみなさない(Issue #28)",
+            _QUEUE_BACKLOG_SUSTAINED_DATAPOINTS,
+            deleted_sum,
+        )
         return None
     return {
         "source": _INCIDENT_SOURCE_WATCHLIST_RECONCILER,

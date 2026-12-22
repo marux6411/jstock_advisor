@@ -3383,6 +3383,23 @@ aws dynamodb get-item --table-name jstock-batch_runs \
 - 読み方の基準は 4.1 の状態遷移: `COMPLETED`(`execution_result = NORMAL`)が正常。`ABORTED` / `DISPATCH_FAILED` / `FINALIZE_FAILED` / `TIMED_OUT` / `COMPLETED_WITH_NOTIFICATION_FAILURE` は終端だが異常(4.1 の各説明を読む)。`DISPATCHING` / `RUNNING` / `FINALIZING` / `TIMEOUT_FINALIZING` は処理中、または止まっている可能性がある(長時間 `updated_at` が動かなければ、毎時の reconciler が処理する。バッチの仕組み)。
 - 検証: このコマンドの構文と観測用 role での `GetItem` の許可は、存在しない `batch_id` を指定して、エラーにならず空の応答になることを確認した(2026-09-21)。実際の項目の中身は読んでいない。
 
+**処理待ちの滞留の通知(S-6)を受けたとき(Issue #28、2026-12-22追加)**: 対象が「ウォッチリスト自動追加」の通知のうち、処理待ちの滞留によるもの(`reason_code = watchlist_queue_backlog`)は、毎時の reconciler が次の条件で出す(同じ日には 1 回まで)。
+
+- ウォッチリストの worker の処理待ちキューの `ApproximateAgeOfOldestMessage`(最も古いメッセージの経過秒数。5 分ごとの Maximum)が、直近 3 点(15 分)続けて **600 秒を超え**、**かつ**同じ 3 点の `NumberOfMessagesDeleted`(処理済みで消えた数。5 分ごとの Sum)の合計が **0**(処理が進んでいない)。消えた数のデータ点が無い・最古の経過の点と時刻が合わないときは 0 とみなす(検知の側に倒す)。
+- ただし、最古の経過が直近 3 点続けて **3,600 秒(上限)を超えた**ときは、処理が進んでいても通知する(異常に遅い)。
+- 処理が進んでいれば、600 秒を超えていても通知しない。平日の朝 6 時のバッチ(約 1,500 件)は正常でも 25〜50 分かかり、最古の経過が 600 秒を超えるため、以前はこれで通知されていた(#24 の観測)。
+
+確認の観点(read-only):
+
+1. 同じ朝のウォッチリストのバッチが終端したかを、上の get-item で読む。`COMPLETED` / `NORMAL` なら、滞留はその後に解消している。
+2. 24節の `get-metric-statistics` と同じ形で、`ApproximateAgeOfOldestMessage`(Maximum)と `NumberOfMessagesDeleted`(Sum)を period 300 で読む。消えた数が 0 の点が続いていれば、worker が止まっている(27.3.1 で worker の `Errors` / `Throttles` を読む)。消えた数があり、最古の経過が 3,600 秒を超えていれば、処理が遅い。
+3. 一部のメッセージだけが失敗し続け、ほかが進んでいる間は、S-6 では通知しない。失敗するメッセージは、最初の受信から受信 3 回の間(可視性タイムアウト 1,080 秒 × 3。約 54 分)処理待ちキューに残った後に移るため、最古の経過が上限 3,600 秒を 3 点続けて超えるのは、最初の受信の前に長く待った場合に限られる。この場合に何が拾うかは次のとおり。
+   - **worker の `Errors` の Alarm**(15 分の合計が 1 以上で鳴る。通知の対象は「ウォッチリスト自動追加」)。メッセージが worker の実行ごと失敗する(時間切れ・評価の外の例外)たびに `Errors` が増える。評価の中の例外は、その場で `FAILED`(`UNEXPECTED_ERROR`)として確定し、メッセージは再試行されない(この場合はキューに残らない)。
+   - 受信 3 回で失敗したメッセージは、**作業用のキュー**(24.2 のとおり DLQ ではない)へ移り、terminal failure handler が自動で消費して `FAILED`(`SQS_MAX_RECEIVE_EXCEEDED`)として確定する。**DLQ の Alarm が拾うのは、この handler 自体が 3 回失敗したときだけ**であり、失敗し続けるメッセージそのものは DLQ に入らない。
+   - `FAILED` に確定した数は、バッチの終端で数える。終端の失敗(この経路を含む)が対象の 5%(設定 `max_terminal_failure_rate_pct`)を超えれば `ABORTED`(`execution_result = EXCESSIVE_TERMINAL_FAILURES`)となり、ウォッチリストへの追加と LINE の結果の通知は行わない。この終端を知らせる通知は別に無い(上の get-item で読む)。5% 以下なら `COMPLETED` のままで、LINE の結果の通知の「データ未検出」の件数に、ほかの理由と区別されずに入る。
+
+キュー名・ARN・account はここに書かない。
+
 ### 27.4 「Errors が止まった = 復旧」ではない
 
 Errors が 0 に戻っても、次を**別々に**確認するまでは、復旧したと書かない。

@@ -422,6 +422,17 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:incident_message_wording",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #28(S-6 の滞留の判定): T4 = 固定の日時(reconciler の起動時刻・メトリクスの点の
+    # timestamp)と literal の期待値を新規に導入した。src の時刻の扱いは、消えた数を最古の経過の
+    # 点と timestamp の一致で揃えることだけで、暦日・営業日・timezone の分岐は無い。wall clock・
+    # freezegun は使わない。可変の module-level state を持たないため、cohort の相手はいない
+    # (SOLO。先例 #22・#29)。
+    _Entry(
+        module="tests/unit/test_issue_28_watchlist_backlog_progress.py",
+        triggers=("T4",),
+        cohort="SOLO:watchlist_backlog_progress",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -447,6 +458,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_20_late_ingested_disclosures.py",
         "tests/unit/test_issue_22_disclosure_claim_identity.py",
         "tests/unit/test_issue_29_incident_message_wording.py",
+        "tests/unit/test_issue_28_watchlist_backlog_progress.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
