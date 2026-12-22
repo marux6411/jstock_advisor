@@ -6514,6 +6514,7 @@ jstock replay check-prereg --prereg P.json --cite C.json
 ・LINE は、資格情報がある場合の送信を、送る前に拒否する。資格情報が無い場合の標準出力への表示は変わらない
 ・拒否すると、固定の文面を標準エラーへ出し、終了コード 5 で終わる。文面に、値・表名・ARN・操作名は出さない。途中のコードが失敗を握りつぶしても、終了コードは 5 になる(途中までに出た表示に、成功の文言が含まれていても、成功ではない)
 ・今までの拒否(`AWS_LAMBDA_FUNCTION_NAME` が設定された環境での拒否など)は変わらない
+・**読むつもりのコマンドでも、途中で記録を書くものは、書く時点で拒否される**(Issue #17)。例: `AWS_LAMBDA_FUNCTION_NAME` がある状態の `analyze buy-candidates` は、判定の結果を DynamoDB へ保存する(PutItem)時点で拒否され、終了コード 5 で終わる。`analyze watchlist`・`analyze holdings` も、判定の結果があれば保存するため同じである。拒否までに出た表示は途中までの結果であり、保存の後に出す結果の表示は出ない(`tests/unit/test_issue_17_cli_guard_egress_inventory.py` が `analyze buy-candidates` で固定)
 ・読取に新しい AWS の操作を使うコマンドを足すときは、許可の一覧と契約テスト(`tests/unit/test_issue_8_production_write_guard.py`)を合わせて更新する。botocore の更新で DynamoDB・S3 の操作が増減すると、同じテストが落ちる
 
 ### 44.4 許可の目印の設定(USER が行う)
@@ -6543,5 +6544,26 @@ AI 自身は設定しない。次の手順は USER が行う。
 ・**CLI を通らない実行**: AWS CLI、`scripts/` の直接実行、Python からの直接の呼出など
 ・**拒否の前の手元の書込**: 拒否の前に終わった手元のファイルへの書込は戻らない(例: 通知の送信前の手元の記録)。本番は変わらない
 ・**signin 方式のログインの更新**: `signin` の token の更新は許可していないため、この方式で更新が必要になると、読取も止まる。人間が端末でログインし直す
+・**botocore が裏で呼ぶ操作**(Issue #17): S3 の region の確認(HeadBucket)や endpoint の自動の発見(DescribeEndpoints)など、botocore が自分で呼ぶ操作も、許可の一覧で判定する。これらは許可に無いため、これらが要る構成(別の region のバケットを読む、endpoint の発見を使う service など)では読取も拒否される(拒否の側に倒れる)。signin の例と同じ扱いで、人間が実行する。botocore 1.43.55 で実測し、テストで固定している。botocore の更新でそのテストが落ちたら、この項を見直す
+・**コマンドの終了後まで残る処理**(Issue #17): 装置は `jstock` のコマンドの実行の間だけ働く。終了後も動き続ける thread や、終了時に動く処理(`atexit` など)が AWS へ送ると、拒否されない。今の src では、thread を使う file は一覧の 2 つ(44.6)だけで、終了時の処理は無い。コマンドの実行中の thread からの書込は、拒否される
 ・起動の前に shell やエディタが `.env` を環境変数へ展開する場合、その値は OS の環境変数と区別できない
 ・人間の端末に AI の目印が付いていると、人間の実行も止まる。AI が起動した program の中の端末などで起きうる。拒否の文面に従い、目印の付かない端末で実行する
+
+### 44.6 装置の検査とその限界(Issue #17。2026-12-22追加)
+
+装置を迂回する経路が将来のコードに足されないよう、`tests/unit/test_issue_17_cli_guard_egress_inventory.py` が次の 3 種を見張る。装置の判定・許可の条件は変えていない。
+
+・**外へ出る手段の一覧**: src の全 file を AST で読み、外へ出る手段(HTTP の client・socket・子プロセス・thread・終了時の処理・動的な import・botocore の内部へ届く属性など)を、file・囲む関数・呼ぶもの・キーワード引数の名前ごとに数え、一覧と完全一致で固定する。import は解決してから見るため、別名・`from ... import ... as`・1 行に複数の import・事前の束縛・`getattr` の文字列の属性名でも拾う。今の一覧は 7 file(装置 1・HTTP の送受信 4〔EDINET・LINE・GitHub・候補の一覧の取得〕・thread 2)
+・**装置を差し込んだ状態での実行**: botocore の全 service の全操作を差し込んだ関数から呼び、通り抜けるのが許可の一覧だけであること。main thread 以外(thread・thread の pool・`asyncio.to_thread`)からの書込も拒否し、終了コード 5 で終わること
+・**許可の目印の読込**: 子プロセスへ OS の環境変数として渡し、前後の空白・大文字小文字の違い・前方一致・空の値では許可にならないこと
+
+**手段を足すとき**: 新しい HTTP の取得などの正当な変更でも、一覧の検査が落ちる。一覧へ足し、理由を PR に書く。既存の `tests/unit/test_issue_8_production_write_guard.py` の 2 つの検査(`test_http_senders_are_fixed`・`test_nothing_bypasses_the_aws_boundary`)は正規表現で文字列の形を見るもので、書き方によっては抜ける。網羅はこの一覧が受け持つ
+
+**この検査で拾えない書き方**(テストが、拾えないことを固定している):
+
+・動的な名前: `getattr` / `setattr` の第 2 引数が計算された文字列、`vars()`・`__dict__` 経由
+・ライブラリの内部: 依存するライブラリが中で開く接続・thread・子プロセス(src の外は数えない)
+・固定した呼出箇所の中身: URL・header・本文・`method` の値の変更(同じ呼出箇所のまま送り先を変える、など)
+・src の外: `scripts/`・`tests/`・`infra/` のコード、entry point による plugin
+・実行時に作るコード: pickle の読込、`types.FunctionType` などでの関数の組立
+・既に一覧にある手段の使い方の変化: 例えば、一覧の thread が CLI から届くようになる変更

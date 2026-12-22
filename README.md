@@ -41,6 +41,8 @@ AI(`DEVELOPER_WITH_DEPLOY`以外)が`jstock`を実行した場合、AWSへの書
 (LINEを含む)・別の処理の起動は、送る前に拒否される(終了コード5)。CLIが使う読取と、
 手元だけで完結する操作は変わらない。人間の実行には制約を加えない。見分け方・設定・
 限界は[docs/operations_manual.md](docs/operations_manual.md)の44節を参照。
+読むつもりのコマンドでも、途中で記録を書くもの(例: `AWS_LAMBDA_FUNCTION_NAME`がある状態の
+`analyze buy-candidates`)は、書く時点で拒否される。
 
 ## CLIコマンド例
 

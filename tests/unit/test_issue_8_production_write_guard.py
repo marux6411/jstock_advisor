@@ -861,6 +861,12 @@ def _files_matching(pattern: str) -> set[str]:
 
 
 def test_http_senders_are_fixed() -> None:
+    """`urlopen(` の文字列を含む file を固定する(正規表現)。
+
+    ★ 網羅ではない ★。別名(`from urllib.request import urlopen as fetch`)・`build_opener`・
+    別の HTTP の client の書き方によっては抜ける。網羅は Issue #17 の手段の一覧
+    (`test_issue_17_cli_guard_egress_inventory.py`)が受け持つ。
+    """
     assert _files_matching(r"\burlopen\(") == {
         "infrastructure/edinet/client.py",
         "infrastructure/github/client.py",
@@ -871,6 +877,12 @@ def test_http_senders_are_fixed() -> None:
 
 
 def test_nothing_bypasses_the_aws_boundary() -> None:
+    """AWS の境界を迂回する代表の文字列が無いこと(正規表現)。
+
+    ★ 網羅ではない ★。`from subprocess import run`・`import os, subprocess`・socket・thread・
+    事前の束縛・`getattr` の文字列などは拾わない。網羅は Issue #17 の手段の一覧
+    (`test_issue_17_cli_guard_egress_inventory.py`)が受け持つ。
+    """
     pattern = r"generate_presigned|_make_request|URLLib3Session|import subprocess|os\.system\("
     assert _files_matching(pattern) == set()
 
