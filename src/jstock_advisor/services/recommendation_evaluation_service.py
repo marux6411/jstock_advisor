@@ -835,6 +835,9 @@ class RecommendationEvaluationService:
         予定の行が無い(移し替えの前)・既に済みのときは、何も書かない(数の行も増えない)。
         失敗しても評価は止めない(件数を残す。未評価のまま残った行は、翌日に同じ組を読み、
         `insert_if_absent` が False を返した後に済みにする)。
+        ★ INDEXED では、済みの印だけが失敗して残った組を翌日にもう一度読み、`insert_if_absent`
+          が False を返すため、その組は `concurrent_conflict_count` に数えられる(並行の実行では
+          ないが、同じ「既に保存済み」の経路を通る)。
         """
         if self._schedule_store is None:
             return

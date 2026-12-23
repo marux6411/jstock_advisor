@@ -2739,6 +2739,53 @@ Resources:
       AlarmActions:
         - !Ref IncidentNotificationTopic
 
+  # Issue #52 F1: 推奨の保存の後に、評価の予定の行を書けなかったことの検知。
+  # 予定の行が欠けた推奨は、INDEXED では評価の対象に現れない(SHADOW の差では見えなくなる)。
+  # 推奨の表へ書く本番の Lambda は 4 つだけ(tests/unit/test_issue_52_recommendation_write_paths.py
+  # が固定する)。そのログの固定の WARNING(コードの定数と同じ文言)を数え、1 件でも出たら通知する。
+  # 補いは移し替えの CLI(冪等)で行う(docs/operations_manual.md 45.6)。
+  # ★ Worker 2 つ(BuyCandidateWorker / HoldingsWatchlistWorker)の log group は、fan-out が無効の間は
+  #   存在せず、MetricFilter を付けると ChangeSet の EXECUTE が失敗する(39.4 節と同じ)。無効の間は
+  #   Worker は動かず推奨も保存しないので、filter は 2 つの dispatcher の log group にだけ付ける。
+  #   fan-out を有効にする前に、Worker の log group へ同じ filter を足すこと(テストが既定値で強制する)。
+  EvaluationScheduleWriteFailureBuyCandidatesFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${BuyCandidatesFunction}"
+      FilterPattern: '?"evaluation schedule write failed" ?"recommendation inserted hook failed"'
+      MetricTransformations:
+        - MetricNamespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+          MetricName: WriteFailure
+          MetricValue: "1"
+
+  EvaluationScheduleWriteFailureHoldingsWatchlistFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${HoldingsWatchlistFunction}"
+      FilterPattern: '?"evaluation schedule write failed" ?"recommendation inserted hook failed"'
+      MetricTransformations:
+        - MetricNamespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+          MetricName: WriteFailure
+          MetricValue: "1"
+
+  EvaluationScheduleWriteFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-schedule-write-failure"
+      AlarmDescription: >-
+        推奨の保存の後に、評価の予定の行を書けなかった(推奨は保存済み)。移し替えの CLI で補う。
+        Issue #52参照。
+      Namespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+      MetricName: WriteFailure
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
   # --- 本番ジョブ異常の検知(Issue #132 X-4〔#503〕。段階1) -------------------
   # CloudWatch Alarm(上記2本)→ SNS → IncidentNotifierFunction → LINE、という
   # 通知経路1本を新設する。既存Alarmの閾値・メトリクスは変更しない(AlarmActions

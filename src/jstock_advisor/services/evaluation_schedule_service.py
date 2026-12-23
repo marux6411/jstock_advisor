@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import math
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -26,6 +28,7 @@ from jstock_advisor.domain.entities.evaluation_schedule import (
     ScheduleAxis,
 )
 from jstock_advisor.domain.entities.recommendation import Recommendation
+from jstock_advisor.domain.jst import to_jst
 from jstock_advisor.infrastructure.evaluation_schedule_store import (
     EvaluationScheduleStore,
     build_evaluation_schedule_store,
@@ -40,6 +43,10 @@ from jstock_advisor.services.recommendation_evaluation_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: 予定の行を書けなかったときの WARNING の固定の文言。template の metric filter
+#: (EvaluationScheduleWriteFailure)がこの文言で数える(Issue #52 F1。変えるときは両方)。
+SCHEDULE_WRITE_FAILED_LOG = "evaluation schedule write failed"
 
 
 def build_schedule_entries(
@@ -104,8 +111,8 @@ class EvaluationScheduleWriter:
         except Exception as exc:  # noqa: BLE001 - best-effort。推奨の保存は済んでいる
             self.failure_count += 1
             logger.warning(
-                "evaluation schedule write failed; recommendation is saved "
-                "recommendation_id=%s exception=%s",
+                "%s; recommendation is saved recommendation_id=%s exception=%s",
+                SCHEDULE_WRITE_FAILED_LOG,
                 recommendation.recommendation_id,
                 type(exc).__name__,
             )
@@ -138,6 +145,66 @@ def default_schedule_writer() -> EvaluationScheduleWriter:
 # --- 移し替え(backfill) ------------------------------------------------------
 
 
+#: 銘柄ごとの組の数の分布の区間(上限を含む。最後は上限なし)。
+_DISTRIBUTION_BUCKETS: tuple[tuple[str, int | None], ...] = (
+    ("1", 1),
+    ("2-5", 5),
+    ("6-10", 10),
+    ("11-20", 20),
+    ("21-50", 50),
+    ("51-100", 100),
+    ("101+", None),
+)
+_TOP_COUNT = 10
+
+
+@dataclass(frozen=True)
+class PairDistribution:
+    """銘柄ごとの組の数の分布(#53 の MANAGER 判断 issuecomment-7995175625 の (ii))。
+
+    **数だけを持つ。銘柄コードは持たない**(上位も件数の列だけ)。
+    """
+
+    stocks: int
+    total: int
+    max: int
+    p50: int
+    p90: int
+    p99: int
+    top: tuple[int, ...]
+    histogram: tuple[tuple[str, int], ...]
+
+    @classmethod
+    def from_counts(cls, counts: Iterable[int]) -> PairDistribution:
+        values = sorted((c for c in counts if c > 0), reverse=True)
+        ascending = values[::-1]
+
+        def percentile(q: float) -> int:
+            if not ascending:
+                return 0
+            # nearest-rank(小さい方から ceil(n × q) 番目)
+            index = min(len(ascending), max(1, math.ceil(len(ascending) * q))) - 1
+            return ascending[index]
+
+        histogram = []
+        lower = 0
+        for label, upper in _DISTRIBUTION_BUCKETS:
+            histogram.append(
+                (label, sum(1 for v in values if v > lower and (upper is None or v <= upper)))
+            )
+            lower = upper if upper is not None else lower
+        return cls(
+            stocks=len(values),
+            total=sum(values),
+            max=values[0] if values else 0,
+            p50=percentile(0.5),
+            p90=percentile(0.9),
+            p99=percentile(0.99),
+            top=tuple(values[:_TOP_COUNT]),
+            histogram=tuple(histogram),
+        )
+
+
 @dataclass(frozen=True)
 class ScheduleBackfillPlan:
     """移し替えの計画・結果(件数だけ。識別子は持たない)。"""
@@ -151,6 +218,9 @@ class ScheduleBackfillPlan:
     stale_pending_completed: int
     completed_count_before: int
     completed_count_after: int
+    # 未評価の組の、銘柄ごとの数の分布(全部 / 今日までに期日が来たもの)。
+    unevaluated_pairs_by_stock: PairDistribution
+    due_unevaluated_pairs_by_stock: PairDistribution
 
 
 class EvaluationScheduleBackfillService:
@@ -177,8 +247,8 @@ class EvaluationScheduleBackfillService:
         self._config = config
         self._calendar = calendar
 
-    def plan(self) -> ScheduleBackfillPlan:
-        return self._run(dt.datetime.now(dt.UTC), execute=False)
+    def plan(self, now: dt.datetime | None = None) -> ScheduleBackfillPlan:
+        return self._run(now or dt.datetime.now(dt.UTC), execute=False)
 
     def execute(self, now: dt.datetime) -> ScheduleBackfillPlan:
         return self._run(now, execute=True)
@@ -189,6 +259,9 @@ class EvaluationScheduleBackfillService:
         before = self._store.get_completed_count()
         scanned = pairs = evaluated = unevaluated = written = 0
         stale: list[str] = []
+        today_jst = to_jst(now).date()
+        unevaluated_by_stock: Counter[str] = Counter()
+        due_by_stock: Counter[str] = Counter()
         for recommendation in self._recommendations():
             scanned += 1
             for entry in build_schedule_entries(recommendation, self._config, self._calendar):
@@ -199,6 +272,9 @@ class EvaluationScheduleBackfillService:
                         stale.append(entry.schedule_id)
                     continue
                 unevaluated += 1
+                unevaluated_by_stock[entry.stock_code] += 1
+                if entry.due_date <= today_jst:
+                    due_by_stock[entry.stock_code] += 1
                 if entry.schedule_id in pending_ids:
                     continue
                 if execute and self._store.put_if_absent(entry) or not execute:
@@ -219,6 +295,8 @@ class EvaluationScheduleBackfillService:
             stale_pending_completed=stale_completed,
             completed_count_before=before,
             completed_count_after=evaluated if execute else before,
+            unevaluated_pairs_by_stock=PairDistribution.from_counts(unevaluated_by_stock.values()),
+            due_unevaluated_pairs_by_stock=PairDistribution.from_counts(due_by_stock.values()),
         )
 
 

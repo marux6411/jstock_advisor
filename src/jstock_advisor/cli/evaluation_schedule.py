@@ -179,3 +179,18 @@ def backfill(
     typer.echo(f"stale_pending_completed={plan.stale_pending_completed}")
     typer.echo(f"completed_count_before={plan.completed_count_before}")
     typer.echo(f"completed_count_after={plan.completed_count_after}")
+    # #53 の見積もりの材料(数だけ。銘柄コードは出さない)。
+    for label, distribution in (
+        ("unevaluated_pairs_by_stock", plan.unevaluated_pairs_by_stock),
+        ("due_unevaluated_pairs_by_stock", plan.due_unevaluated_pairs_by_stock),
+    ):
+        typer.echo(
+            f"{label}: stocks={distribution.stocks} total={distribution.total} "
+            f"max={distribution.max} p50={distribution.p50} p90={distribution.p90} "
+            f"p99={distribution.p99}"
+        )
+        typer.echo(f"{label}_top{len(distribution.top)}={','.join(map(str, distribution.top))}")
+        typer.echo(
+            f"{label}_histogram="
+            + ",".join(f"{bucket}:{count}" for bucket, count in distribution.histogram)
+        )

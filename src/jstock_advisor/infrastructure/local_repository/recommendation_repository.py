@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 #: Issue #52: 推奨を新しく保存した直後に呼ぶ hook の型(評価の予定の行を書く)。
 InsertedHook = Callable[[Recommendation], None]
 
+#: hook が例外を出したときの WARNING の固定の文言。template の metric filter
+#: (EvaluationScheduleWriteFailure)がこの文言で数える(Issue #52 F1。変えるときは両方)。
+INSERTED_HOOK_FAILED_LOG = "recommendation inserted hook failed"
+
 #: `on_inserted` を省略したときの既定(Lambda で本番の表のときだけ、既定の hook を付ける)。
 _DEFAULT_HOOK = object()
 
@@ -148,8 +152,8 @@ class RecommendationRepository:
             self._on_inserted(recommendation)
         except Exception as exc:  # noqa: BLE001 - 保存の契約を変えないため
             logger.warning(
-                "recommendation inserted hook failed; recommendation is saved "
-                "recommendation_id=%s exception=%s",
+                "%s; recommendation is saved recommendation_id=%s exception=%s",
+                INSERTED_HOOK_FAILED_LOG,
                 recommendation.recommendation_id,
                 type(exc).__name__,
             )

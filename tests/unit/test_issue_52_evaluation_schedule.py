@@ -740,3 +740,90 @@ def test_cli_local_dry_run_reports_counts_and_writes_nothing(
     assert "recommendations_scanned=1" in result.output
     assert "rec-a" not in result.output  # 識別子は出さない
     assert not (tmp_path / "evaluation_schedule.json").exists()
+
+
+# =============================================================================
+# F2: 銘柄ごとの組の数の分布(数だけ。銘柄コードは出さない)
+# =============================================================================
+
+
+def test_pair_distribution_counts_only() -> None:
+    from jstock_advisor.services.evaluation_schedule_service import PairDistribution
+
+    distribution = PairDistribution.from_counts([1, 3, 3, 7, 12, 120, 0])
+    assert distribution.stocks == 6
+    assert distribution.total == 146
+    assert distribution.max == 120
+    assert distribution.p50 == 3
+    assert distribution.p90 == 120
+    assert distribution.top == (120, 12, 7, 3, 3, 1)
+    assert dict(distribution.histogram) == {
+        "1": 1,
+        "2-5": 2,
+        "6-10": 1,
+        "11-20": 1,
+        "21-50": 0,
+        "51-100": 0,
+        "101+": 1,
+    }
+    empty = PairDistribution.from_counts([])
+    assert (empty.stocks, empty.max, empty.p50, empty.top) == (0, 0, 0, ())
+
+
+def test_backfill_plan_reports_the_distribution_by_stock(
+    config: AppConfig, calendar: BusinessCalendar
+) -> None:
+    recommendations = [
+        build_recommendation(
+            recommendation_id=f"rec-{code}-{i}",
+            stock_code=code,
+            recommended_at=dt.datetime(2026, 11, 2, 1, 0, tzinfo=dt.UTC),
+            recommendation_type=RecommendationType.SELL,
+        )
+        for code, count in (("7203", 3), ("6758", 1))
+        for i in range(count)
+    ]
+    backfill = EvaluationScheduleBackfillService(
+        store=LocalEvaluationScheduleStore(),
+        recommendations=lambda: iter(recommendations),
+        completed_index=_CountingEvaluationRepository().load_completed_horizon_index,
+        config=config,
+        calendar=calendar,
+    )
+    plan = backfill.plan(_NOW)
+
+    per_recommendation = 7  # SELL: 6 営業日の期間 + 暦日 1
+    assert plan.unevaluated_pairs_by_stock.stocks == 2
+    assert plan.unevaluated_pairs_by_stock.top == (3 * per_recommendation, per_recommendation)
+    due = plan.due_unevaluated_pairs_by_stock
+    assert due.stocks == 2
+    assert 0 < due.max < 3 * per_recommendation  # 期日が先の期間(120・250 営業日)は入らない
+
+
+def test_cli_dry_run_never_prints_stock_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jstock_advisor.infrastructure.local_repository import json_store
+
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    monkeypatch.setattr(json_store, "DEFAULT_STORE_DIR", tmp_path)
+    repo = RecommendationRepository(store_dir=tmp_path, on_inserted=None)
+    codes = ("7203", "6758", "8306")
+    for n, code in enumerate(codes):
+        for i in range(n + 1):
+            repo.save(
+                build_recommendation(
+                    recommendation_id=f"rec-{code}-{i}",
+                    stock_code=code,
+                    recommended_at=dt.datetime(2026, 11, 2, 1, 0, tzinfo=dt.UTC),
+                )
+            )
+
+    result = _cli([])
+
+    assert result.exit_code == 0, result.output
+    assert "unevaluated_pairs_by_stock: stocks=3" in result.output
+    assert "due_unevaluated_pairs_by_stock_histogram=" in result.output
+    for code in codes:
+        assert code not in result.output
+    assert "rec-" not in result.output

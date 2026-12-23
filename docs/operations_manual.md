@@ -6588,6 +6588,10 @@ AI 自身は設定しない。次の手順は USER が行う。
 環境変数(SAM Parameter)
     EVALUATION_SCHEDULE_WRITE_ENABLED   既定 false。上の書込・済みの印の有無(4 つの書く側 + EvaluationFunction)
     EVALUATION_SELECTION_MODE           既定 FULL_SCAN。FULL_SCAN / SHADOW / INDEXED(EvaluationFunction のみ)
+検知
+    書く側の Lambda のログの固定の WARNING を metric filter で数え、Alarm(EvaluationScheduleWriteFailureAlarm)が
+    1 件で IncidentNotificationTopic へ通知する(45.6)。書込が無効の間は WARNING が出ないので鳴らない
+    ★ filter は今、BuyCandidates と HoldingsWatchlist の log group にだけ付く(Worker 2 つは 45.6 の注意を参照)
 ```
 
 ```
@@ -6631,6 +6635,15 @@ jstock evaluation-schedule backfill --execute       # 予定の行を書き、�
 - 出力は件数だけ(推奨の識別子は出さない): `recommendations_scanned` / `schedule_pairs` / `evaluated_pairs` /
   `unevaluated_pairs` / `rows_to_write`(dry-run)・`rows_written`(実行)/ `stale_pending_rows` / `stale_pending_completed` /
   `completed_count_before` / `completed_count_after`。
+- 加えて、未評価の組の**銘柄ごとの数の分布**を出す(#53 の見積もりの材料。#53 issuecomment-7995175625 の (ii))。
+  **数だけで、銘柄コードは出さない**(上位も件数の列だけ。テストで固定)。全部の未評価の組と、今日までに期日が来た組の 2 つ:
+
+```
+unevaluated_pairs_by_stock: stocks=<銘柄の数> total=<組の数> max=<最大> p50=<中央> p90=<90%> p99=<99%>
+unevaluated_pairs_by_stock_top10=<多い順の件数 10 個>
+unevaluated_pairs_by_stock_histogram=1:<銘柄の数>,2-5:…,6-10:…,11-20:…,21-50:…,51-100:…,101+:…
+due_unevaluated_pairs_by_stock: …(同じ形)
+```
 - dry-run は読取だけ(Recommendations・EvaluationResults の Scan、予定の表の Query・GetItem)。`--execute` は書込を伴うため、
   AI の実行では装置(44 節)が拒否する。**実行は USER の承認のうえで、書込の権限を持つ担当が行う。**
 
@@ -6648,6 +6661,14 @@ jstock evaluation-schedule backfill --execute       # 予定の行を書き、�
 
 INDEXED へ進む条件(すべて):
 
+- **推奨の表へ書く本番の経路が、予定の行の書込と検知を全て持つこと**(Issue #52 F1)。deploy する commit で
+  `tests/unit/test_issue_52_recommendation_write_paths.py` が合格していること。このテストは、src の推奨の保存の箇所・
+  そこへ届く Lambda・推奨の表への書込の権限を持つ Lambda が同じ 4 つ(BuyCandidates / BuyCandidateWorker /
+  HoldingsWatchlist / HoldingsWatchlistWorker)であり、その全てが書込の設定・PutItem の権限・失敗の metric filter を
+  持つことを固定する。新しい保存の経路を足すとこのテストが落ちる(足すときは設定・権限・filter も足す)
+- fan-out(BuyCandidateSqsDispatchEnabled / HoldingsWatchlistSqsDispatchEnabled)を有効にしている場合は、その Worker の
+  log group へ書込の失敗の filter が deploy 済みであること(45.6 の注意)
+- Alarm(EvaluationScheduleWriteFailureAlarm)が deploy 済みで、観測期間に一度も ALARM になっていないこと
 - 観測期間のすべての実行で `shadow_missing = 0` かつ `shadow_extra = 0`
 - 観測期間のすべての実行で、全件の読取の値と予定の行・数の行の値が一致する(due と already_evaluated の両方)
 - `schedule_mark_failed = 0`、かつ書く側のログに「evaluation schedule write failed」「recommendation inserted hook failed」が無い
@@ -6678,3 +6699,35 @@ evaluation schedule shadow comparison failed                   EvaluationFunctio
 - 休業日の設定(`holiday_calendar`)を変えた場合は、数え直しは要らない。予定の行の期日は「候補を選ぶため」にだけ使い、
   評価してよいかは毎回、従来と同じ計算で判定する(期日の前後のずれは、Query の 14 日の先読みで吸収する)。
 - 数の行の並行の更新の衝突(評価の並列化)は #53 で扱う。#52 の範囲では、定点評価は 1 つずつ実行される。
+
+### 45.6 INDEXED の間に予定の行が欠けたときの検知と補い(Issue #52 F1)
+
+予定の行の書込は best-effort である。書けなかった推奨は、INDEXED では評価の対象に現れない(SHADOW の差では、
+INDEXED へ進んだ後は見えない)。このため、書く側の失敗を Alarm で検知し、移し替えの CLI で補う。
+
+```
+検知  EvaluationScheduleWriteFailureAlarm(Sum >= 1 / 1 時間。TreatMissingData = notBreaching)
+      → IncidentNotificationTopic → LINE の異常の通知
+      数えるもの: 書く側の Lambda のログの「evaluation schedule write failed」「recommendation inserted hook failed」
+      (コードの定数と template の filter の文言が同じであることを、テストが固定する)
+```
+
+★ **Worker 2 つ(BuyCandidateWorker / HoldingsWatchlistWorker)の log group には、今は filter を付けていない。**
+fan-out が無効の間は Worker は一度も動かず(推奨も保存しない)、log group が存在しないため、filter を付けると
+ChangeSet の EXECUTE が失敗する(39.4 節と同じ。2026-10-14 に実測)。**fan-out を有効にする前に、その Worker の
+log group へ同じ filter を足す変更を、別の PR・ChangeSet で入れること。** fan-out の Parameter の既定を true に
+変えたのに filter が無いと、`test_issue_52_recommendation_write_paths.py` が落ちる(既定を変えずに deploy の時の
+値だけを true にする場合は、テストでは防げないので、この手順で防ぐ)。
+
+鳴ったときの手順:
+
+1. 4 つの Lambda のログで、その WARNING の例外の型と時刻を確かめる(推奨の保存そのものは成功している)。
+2. 原因(権限・表の throttling・一時的な障害など)を直す。直せないまま続くなら、`EvaluationSelectionMode = FULL_SCAN`
+   へ戻す(全件の読取に戻れば、欠けた推奨も評価される)。
+3. 移し替えの dry-run(45.3)を実行する。`rows_to_write` が欠けた行の数である(0 なら補うものは無い)。
+4. USER の承認のうえで、定点評価の実行中を避けて `--execute` を実行する。欠けた行は**元の期日のまま**作られ、
+   次の INDEXED の実行で評価される(評価は遅れるが、失われない)。
+5. dry-run をもう一度実行し、`rows_to_write = 0` を確かめる。
+
+★ この Alarm を足したことで、template の CloudWatch Alarm は 23 本になる(2026-12-23 時点。22 → 23)。
+  23〜24 節・27.3.2 節の「合計 19 本」は 2026-10-11 時点の記述で、本節では書き換えない。
