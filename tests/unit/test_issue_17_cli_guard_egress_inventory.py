@@ -10,6 +10,9 @@
    書く(docs/operations_manual.md 44.6)。
 
    **この検査で拾えない書き方**(`test_limits_are_not_detected` が、拾えないことを固定する):
+     - 一覧に無い手段: 検査は一覧(`_CAPABILITY_MODULES`・`_ATTRIBUTES`・`_BUILTINS`)にある
+       手段だけを数える。一覧に無い module(標準の module・第三者のライブラリの新しい import)
+       からの送信や、文字列のコードの実行は拾わない。新しい依存を足すときは、一覧を見直す
      - 動的な名前: `getattr` / `setattr` の第 2 引数が計算された文字列、`vars()`・`__dict__` 経由、
        `sys.modules[...]` の参照
      - 組み込み・実行環境への別の入口: `globals()`・関数の `__globals__` の
@@ -113,6 +116,18 @@ _CAPABILITY_MODULES = frozenset(
         "signal",
         "ctypes",
         "importlib",
+        # 外へ送る標準の module と、文字列のコードを実行する標準の module(Issue #17 C2)。
+        "logging.handlers",
+        "imaplib",
+        "poplib",
+        "nntplib",
+        "webbrowser",
+        "urllib.robotparser",
+        "code",
+        "timeit",
+        "pdb",
+        "cProfile",
+        "profile",
         # `builtins.__import__`・`builtins.exec`・`from builtins import __import__ as f` は、
         # 名前としての呼出(`_BUILTINS`)では拾えない。module として数える(Issue #17 C1)。
         "builtins",
@@ -361,6 +376,25 @@ def test_egress_inventory_is_fixed() -> None:
         pytest.param("e = eval\ne('x')\n", id="builtin-as-value"),
         pytest.param("list(map(exec, ['x']))\n", id="builtin-as-argument"),
         pytest.param("import operator\noperator.call(eval, 'x')\n", id="builtin-via-operator"),
+        pytest.param(
+            "from logging.handlers import HTTPHandler\nHTTPHandler('h', '/')\n",
+            id="logging-http-handler",
+        ),
+        pytest.param(
+            "import logging.handlers\nlogging.handlers.SocketHandler\n", id="logging-socket"
+        ),
+        pytest.param("import imaplib\nimaplib.IMAP4_SSL('h')\n", id="imaplib"),
+        pytest.param("import poplib\npoplib.POP3('h')\n", id="poplib"),
+        pytest.param("import nntplib\n", id="nntplib"),
+        pytest.param("import webbrowser\nwebbrowser.open('u')\n", id="webbrowser"),
+        pytest.param(
+            "from urllib import robotparser\nrobotparser.RobotFileParser\n", id="robotparser"
+        ),
+        pytest.param("import code\ncode.InteractiveInterpreter().runsource('x')\n", id="code"),
+        pytest.param("import timeit\ntimeit.timeit('x')\n", id="timeit"),
+        pytest.param("import pdb\npdb.run('x')\n", id="pdb"),
+        pytest.param("import cProfile\ncProfile.run('x')\n", id="cprofile"),
+        pytest.param("import profile\nprofile.run('x')\n", id="profile"),
         pytest.param("import ctypes\n", id="ctypes"),
         pytest.param("import multiprocessing as mp\nmp.Process()\n", id="multiprocessing"),
     ],
@@ -397,6 +431,7 @@ def test_a_relative_import_is_resolved() -> None:
         pytest.param("__loader__.load_module('socket')\n", id="module-loader"),
         pytest.param("__spec__.loader\n", id="spec-loader"),
         pytest.param("object.__subclasses__()\n", id="subclasses"),
+        pytest.param("import paramiko\nparamiko.SSHClient().connect('h')\n", id="unlisted-library"),
     ],
 )
 def test_limits_are_not_detected(source: str) -> None:
