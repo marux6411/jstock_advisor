@@ -175,6 +175,9 @@ def test_assigning_a_duplicate_default_store_dir_fails_on_the_spot(
     """
     module = _conftest()
     monkeypatch.setattr(module, "_assigned_store_dirs", [])
+    # ★ 集合も差し替える(Issue #50)★。差し替えないと、本物の集合へ一時のパスが残り、
+    # 『list と集合の中身が同じ』のテストが実行の順番によって落ちる
+    monkeypatch.setattr(module, "_assigned_store_dir_set", set())
     monkeypatch.setattr(module, "_store_dir_counter", iter([0, 1, 1]))
     first = module._assign_default_store_dir(tmp_path)
     second = module._assign_default_store_dir(tmp_path)
@@ -182,6 +185,19 @@ def test_assigning_a_duplicate_default_store_dir_fails_on_the_spot(
     with pytest.raises(AssertionError, match="more than one test"):
         module._assign_default_store_dir(tmp_path)
     assert module._assigned_store_dirs == [first, second, second]
+    assert module._assigned_store_dir_set == {first, second}
+
+
+def test_the_assigned_set_holds_the_same_paths_as_the_assigned_list() -> None:
+    """重複の確かめに使う集合は、記録の list と同じ中身である(Issue #50)。
+
+    集合への追加を忘れると、重複の割り当てがその場で失敗しなくなる(xdist で効く唯一の失敗)。
+    このテスト自身も `tmp_path` を使わないので、記録は 1 件以上ある(空振りでないことの確認)。
+    """
+    module = _conftest()
+    assert len(module._assigned_store_dirs) >= 1
+    assert set(module._assigned_store_dirs) == module._assigned_store_dir_set
+    assert len(module._assigned_store_dirs) == len(module._assigned_store_dir_set)
 
 
 def test_the_session_so_far_has_no_duplicate_default_store() -> None:
