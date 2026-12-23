@@ -20,6 +20,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    # Issue #50: CI の全体 pytest を 4 worker で並列に流す(-n 4 --dist loadfile)。
+    "pytest-xdist>=3.9",
     "ruff>=0.6",
     "mypy>=1.10",
     "types-PyYAML",

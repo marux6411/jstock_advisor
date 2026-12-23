@@ -77,6 +77,9 @@ jobs:
   # - 比較にmerge-baseが要るため fetch-depth: 0。
   test:
     runs-on: ubuntu-latest
+    # Issue #50: worker が止まった(hang)ときに既定の 360 分を待たない。記録の最長は約 21 分(直列)。
+    # 時間切れは job の失敗(赤)になる。job の名前(required check の名前)は変えない。
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,8 +105,15 @@ jobs:
       # Issue #965: --durations=50 でテスト単位の所要時間の上位を出す(出力が増えるだけで結果は変わらない)。
       # 1件あたり約7msの固定費のような一様なコストは、この一覧では測れない(#967の検証はfull pytestの
       # 総時間の前後比較〔複数回の中央値〕で行う)。
+      # Issue #50(USER承認): pytest-xdist で 4 worker に分けて流す。★ --dist loadfile を変えない ★
+      # (file 単位で 1 つの worker に配る。module scope の fixture と、子の pytest の起動回数を数える
+      # テストが file の全体を 1 つの process で流すことに頼る)。worker の数は runner の CPU 数(上の nproc。
+      # 記録では 4)に合わせて固定する(-n auto にしない。時間を比べやすくするため)。
+      # 失敗の伝わり方: テストの失敗・worker の crash は controller の終了コードに入る。Markdown の監査は
+      # controller が worker の記録を併合して判定する(tests/support/markdown_read_audit.py)。既定の store の
+      # 重複は割り当ての時点のテストの失敗になる(tests/conftest.py)。ci-branch.yml と同じ引数(テストが固定)。
       - if: steps.classify.outputs.markdown_only != 'true'
-        run: python -m pytest tests -q --durations=50
+        run: python -m pytest tests -q --durations=50 -n 4 --dist loadfile
       - if: steps.classify.outputs.markdown_only == 'true'
         run: echo "Markdown-only change - full pytest skipped (running the Markdown-reading subset only)"
       - if: steps.classify.outputs.markdown_only == 'true'
