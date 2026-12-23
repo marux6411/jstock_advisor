@@ -10,7 +10,8 @@
    書く(docs/operations_manual.md 44.6)。
 
    **この検査で拾えない書き方**(`test_limits_are_not_detected` が、拾えないことを固定する):
-     - 動的な名前: `getattr` / `setattr` の第 2 引数が計算された文字列、`vars()`・`__dict__` 経由
+     - 動的な名前: `getattr` / `setattr` の第 2 引数が計算された文字列、`vars()`・`__dict__` 経由、
+       `sys.modules[...]` の参照
      - ライブラリの内部: 依存するライブラリが中で開く接続・thread・子プロセス(src の外は数えない)
      - 固定した呼出箇所の中身: URL・header・本文・`method` の値の変更
      - src の外: `scripts/`・`tests/`・`infra/` のコード、entry point による plugin
@@ -108,6 +109,9 @@ _CAPABILITY_MODULES = frozenset(
         "signal",
         "ctypes",
         "importlib",
+        # `builtins.__import__`・`builtins.exec`・`from builtins import __import__ as f` は、
+        # 名前としての呼出(`_BUILTINS`)では拾えない。module として数える(Issue #17 C1)。
+        "builtins",
         "botocore.endpoint",
         "botocore.httpsession",
         "botocore.awsrequest",
@@ -334,6 +338,11 @@ def test_egress_inventory_is_fixed() -> None:
         ),
         pytest.param("import importlib\nimportlib.import_module('x')\n", id="importlib"),
         pytest.param("__import__('x')\n", id="dunder-import"),
+        pytest.param("import builtins\nbuiltins.__import__('x')\n", id="builtins-import"),
+        pytest.param("import builtins\nbuiltins.exec('x')\n", id="builtins-exec"),
+        pytest.param(
+            "from builtins import __import__ as imp\nimp('x')\n", id="from-builtins-import"
+        ),
         pytest.param("import ctypes\n", id="ctypes"),
         pytest.param("import multiprocessing as mp\nmp.Process()\n", id="multiprocessing"),
     ],
@@ -362,6 +371,7 @@ def test_a_relative_import_is_resolved() -> None:
         pytest.param("x = vars(object)\nx['anything']\n", id="vars"),
         pytest.param("import pickle\npickle.loads(b'')\n", id="pickle"),
         pytest.param("import types\ntypes.FunctionType\n", id="function-type"),
+        pytest.param("import sys\nsys.modules['socket']\n", id="sys-modules"),
     ],
 )
 def test_limits_are_not_detected(source: str) -> None:
