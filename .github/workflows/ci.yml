@@ -97,10 +97,13 @@ jobs:
       # Issue #965: 計測のみ(判定・テストの対象を変えない)。runnerのCPU数・メモリ・Pythonを記録し、
       # 並列実行の見込みを実測で確かめる土台にする。★ continue-on-error: 計測のためにCIを赤くしない ★
       # (取れない日があってもjobは成功する)。判定(classify)の後・pip installの後・full pytestの前。
+      # Issue #50: lscpu で CPU の型番も記録する(同じ置き場所の runner の中の時間の幅が、CPU の型の
+      # 違いによるかを、後で見分けるため。MANAGER の判断 #50 issuecomment-7976599066)。
       - continue-on-error: true
         run: |
           nproc
           free -m
+          lscpu
           python -c "import sys; print(sys.version)"
       # Issue #965: --durations=50 でテスト単位の所要時間の上位を出す(出力が増えるだけで結果は変わらない)。
       # 1件あたり約7msの固定費のような一様なコストは、この一覧では測れない(#967の検証はfull pytestの
