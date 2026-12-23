@@ -610,6 +610,7 @@ def test_the_command_is_registered_once_and_the_existing_commands_are_unchanged(
             "audit",
             "transactions",
             "evaluation",
+            "evaluation-schedule",  # #52
             "performance",
             "decision-performance",
             "feedback",

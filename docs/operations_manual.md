@@ -6618,8 +6618,8 @@ INDEXED    予定の行の GSI の Query と数の行の GetItem だけで対象
 ### 45.3 移し替えの CLI(既定はローカル・dry-run。Production は明示指定のときだけ)
 
 ```
-jstock evaluation schedule-backfill                 # dry-run(既定)。件数だけを出す(何も書かない)
-jstock evaluation schedule-backfill --execute       # 予定の行を書き、数の行を数え直して書く
+jstock evaluation-schedule backfill                 # dry-run(既定)。件数だけを出す(何も書かない)
+jstock evaluation-schedule backfill --execute       # 予定の行を書き、数の行を数え直して書く
 ```
 
 - 対象の選択は 28.3 節の weekly-aggregate と同じ型である。`--backend local` が既定で、`AWS_LAMBDA_FUNCTION_NAME` が

@@ -684,3 +684,59 @@ def test_backfill_is_idempotent_and_repairs_stale_rows(
     assert third.stale_pending_rows == third.stale_pending_completed == 1
     assert not store.is_pending(stale.schedule_id)
     assert store.get_completed_count() == first.evaluated_pairs
+
+
+# =============================================================================
+# 移し替えの CLI(jstock evaluation-schedule backfill)
+# =============================================================================
+
+
+def _cli(args: list[str]) -> Any:
+    from typer.testing import CliRunner
+
+    from jstock_advisor.cli import evaluation_schedule
+
+    return CliRunner().invoke(evaluation_schedule.app, args)
+
+
+def test_cli_dynamodb_requires_region_and_the_exact_table_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(boto3, "setup_default_session", lambda **kw: calls.append(kw))
+
+    no_region = _cli(["--backend", "dynamodb", "--confirm-table", "jstock-evaluation_schedule"])
+    wrong_table = _cli(
+        ["--backend", "dynamodb", "--aws-region", _REGION, "--confirm-table", "jstock-other"]
+    )
+
+    assert no_region.exit_code != 0
+    assert wrong_table.exit_code != 0
+    assert calls == []  # 資格情報の選択の前に止まる(何も読まない・書かない)
+
+
+def test_cli_local_is_rejected_when_the_lambda_variable_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "x")
+    result = _cli([])
+    assert result.exit_code != 0
+    assert "AWS_LAMBDA_FUNCTION_NAME" in result.output
+
+
+def test_cli_local_dry_run_reports_counts_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jstock_advisor.infrastructure.local_repository import json_store
+
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    monkeypatch.setattr(json_store, "DEFAULT_STORE_DIR", tmp_path)
+    RecommendationRepository(store_dir=tmp_path, on_inserted=None).save(_rec("rec-a", _NOW))
+
+    result = _cli([])
+
+    assert result.exit_code == 0, result.output
+    assert "mode=DRY_RUN" in result.output
+    assert "recommendations_scanned=1" in result.output
+    assert "rec-a" not in result.output  # 識別子は出さない
+    assert not (tmp_path / "evaluation_schedule.json").exists()
