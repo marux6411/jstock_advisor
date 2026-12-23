@@ -141,7 +141,7 @@ from jstock_advisor.domain.signals.timing_score import (
     timing_score_config_values,
     timing_score_result_to_metrics,
 )
-from jstock_advisor.domain.valuation.buy_price_levels import compute_buy_price_levels
+from jstock_advisor.domain.valuation.buy_price_levels import compute_buy_price_levels_outcome
 from jstock_advisor.domain.valuation.buy_price_reliability import determine_buy_price_reliability
 from jstock_advisor.domain.valuation.fair_value import (
     compute_52_week_low,
@@ -1261,7 +1261,9 @@ class BuySignalService:
         buy_price_reliability = reliability_result.reliability
 
         # --- 11. 3段階買付価格算出 ---
-        buy_price_levels = compute_buy_price_levels(valuation_anchor, margin_result)
+        # Issue #51: 1段でも0円以下なら価格なし(理由は BUY_PRICE_NOT_POSITIVE)
+        buy_price_levels_outcome = compute_buy_price_levels_outcome(valuation_anchor, margin_result)
+        buy_price_levels = buy_price_levels_outcome.levels
 
         # --- 12. company_quality_score算出(第2段階: 企業魅力度) ---
         current_per = (
@@ -1662,6 +1664,7 @@ class BuySignalService:
             valuation_dispersion_ratio=valuation_summary.valuation_dispersion_ratio,
             buy_price_reliability=buy_price_reliability,
             basis_consistency=basis.status,
+            buy_prices_not_positive=buy_price_levels_outcome.not_positive,
             config=self._config.buy_decision,
         )
         buy_action = decision.action

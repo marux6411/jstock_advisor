@@ -555,3 +555,14 @@ def test_falls_back_to_current_weights_when_snapshot_malformed() -> None:
     line = format_watchlist_line("NTT", "9432", record, rec, _WEIGHTS)
 
     assert line == "NTT（9432）｜買い候補｜現在値が標準買付価格以内｜財務健全性に懸念"
+
+
+def test_issue_51_buy_price_not_positive_shows_its_own_reason() -> None:
+    """Issue #51: 基準価格は在るが1円未満で買付価格が無い場合、「購入基準価格を
+    決定できず」(NO_VALUATION_ANCHOR)ではなく、事実に合う理由を出す。"""
+    reasons = (_reason("BUY_PRICE_NOT_POSITIVE"),)
+    record = _record(PurchaseCategory.WATCH_FOR_PRICE, BuyAction.WATCH_FOR_PRICE)
+    rec = _recommendation(reasons)
+    line = format_watchlist_line("NTT", "9432", record, rec, _WEIGHTS)
+    assert "買い待ち｜購入基準価格が1円未満で買付価格なし" in line
+    assert "購入基準価格を決定できず" not in line

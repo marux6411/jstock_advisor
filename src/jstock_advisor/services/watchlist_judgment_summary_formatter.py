@@ -87,6 +87,8 @@ _NO_VALUATION_ANCHOR_REASON_LABELS: dict[str, str] = {
     CODE_VALUATION_ANCHOR_CALCULATION_FAILED: "購入基準価格を算出できず",
 }
 _NO_VALUATION_ANCHOR_FALLBACK_TEXT = "購入基準価格を決定できず"
+# Issue #51: 基準価格は在るが1円未満で、買付価格が0円以下になるため価格なし。
+_BUY_PRICE_NOT_POSITIVE_TEXT = "購入基準価格が1円未満で買付価格なし"
 _EARNINGS_WINDOW_TEXT = "次回決算が近いため保留"
 _BUY_PRICE_RELIABILITY_LOW_TEXT = "価格算出の信頼度が低い"
 _VALUATION_DISPERSION_TOO_HIGH_TEXT = "評価手法間のばらつきが大きい"
@@ -131,6 +133,8 @@ def _category_reason_text(
         return _PRICE_TIER_REASON_TEXT.get(final_action, "") if final_action else ""
     if last_reason.code == "NO_VALUATION_ANCHOR":
         return _no_valuation_anchor_reason_text(recommendation)
+    if last_reason.code == "BUY_PRICE_NOT_POSITIVE":
+        return _BUY_PRICE_NOT_POSITIVE_TEXT
     if last_reason.code == "EARNINGS_WINDOW":
         return _EARNINGS_WINDOW_TEXT
     if last_reason.code == "BUY_PRICE_RELIABILITY_LOW":

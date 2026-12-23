@@ -445,6 +445,10 @@ def _buy_reason_text(
         )
     if last.code == "NO_VALUATION_ANCHOR":
         return _no_valuation_anchor_text(recommendation)
+    if last.code == "BUY_PRICE_NOT_POSITIVE":
+        # Issue #51: 基準価格は在るが1円未満で、買付価格が0円以下になるため価格なし。
+        # 「適正価格を決定できなかった」(NO_VALUATION_ANCHOR)とは事実が違う。
+        return _BUY_PRICE_NOT_POSITIVE_TEXT
     return None
 
 
@@ -545,6 +549,9 @@ def _standard_valuation_method_exclusion_reasons(recommendation: Recommendation)
 
 
 _NO_VALUATION_ANCHOR_LEAD_TEXT = "本銘柄については、購入判断に使う適正価格を決定できませんでした。"
+_BUY_PRICE_NOT_POSITIVE_TEXT = (
+    "購入判断基準価格が1円未満のため、買付価格（打診・標準・積極）を出していません。"
+)
 
 
 def _no_valuation_anchor_detail_text(

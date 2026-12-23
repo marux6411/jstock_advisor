@@ -633,3 +633,30 @@ def test_candidate_recomputation_failure_is_isolated_and_returns_false(
 
     assert recorded is False
     assert audit.calls == []
+
+
+# candidateはHIGHの率(0.05/0.15/0.20)。0.6 × 0.80 = 0.48 → 積極が0円。
+@pytest.mark.parametrize("anchor", [Decimal("0.6"), Decimal("-100")])
+def test_issue_51_candidate_with_tiny_or_negative_anchor_still_records_without_prices(
+    monkeypatch: pytest.MonkeyPatch, anchor: Decimal
+) -> None:
+    """Issue #51 D1・D3: candidate側の基準価格が1円未満(または負)で買付価格が
+    0円以下になる場合も、記録は作られる(従来: 負の基準価格では順序の検査で例外)。
+    candidateは価格なしで、3段の差の率はNone、判定は買いの系統にならない。"""
+    from jstock_advisor.domain.valuation.valuation_methods import ValuationAnchorResult
+
+    monkeypatch.setattr(
+        shadow_module,
+        "compute_valuation_anchor",
+        lambda *a, **kw: ValuationAnchorResult(anchor=anchor),
+    )
+
+    _, output_values = build_shadow_record(_rec(), _inputs())
+
+    assert output_values["entry_price_diff_pct"] is None
+    assert output_values["standard_price_diff_pct"] is None
+    assert output_values["strong_price_diff_pct"] is None
+    assert output_values["candidate_buy_action"] in (
+        BuyAction.WATCH_FOR_PRICE.value,
+        BuyAction.NOT_ATTRACTIVE.value,
+    )

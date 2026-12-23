@@ -64,7 +64,7 @@ from jstock_advisor.domain.signals.valuation_confidence_shadow_config import (
     ValuationConfidenceShadowConfig,
     load_valuation_confidence_shadow_config,
 )
-from jstock_advisor.domain.valuation.buy_price_levels import compute_buy_price_levels
+from jstock_advisor.domain.valuation.buy_price_levels import compute_buy_price_levels_outcome
 from jstock_advisor.domain.valuation.buy_price_reliability import determine_buy_price_reliability
 from jstock_advisor.domain.valuation.margin_of_safety import compute_margin_of_safety
 from jstock_advisor.domain.valuation.valuation_confidence import determine_valuation_confidence
@@ -210,7 +210,8 @@ def _run_candidate_chain(inputs: ValuationConfidenceShadowInputs) -> _CandidateR
         borderline_interpolated_count=borderline_interpolated_count,
     )
 
-    buy_price_levels = compute_buy_price_levels(anchor_result.anchor, margin_result)
+    buy_price_levels_outcome = compute_buy_price_levels_outcome(anchor_result.anchor, margin_result)
+    buy_price_levels = buy_price_levels_outcome.levels
 
     decision = decide_buy_action(
         current_price=inputs.current_price,
@@ -220,6 +221,7 @@ def _run_candidate_chain(inputs: ValuationConfidenceShadowInputs) -> _CandidateR
         valuation_dispersion_ratio=inputs.valuation_summary.valuation_dispersion_ratio,
         buy_price_reliability=reliability_result.reliability,
         basis_consistency=inputs.basis_consistency,
+        buy_prices_not_positive=buy_price_levels_outcome.not_positive,
         config=config.buy_decision,
     )
     candidate_entry_price = buy_price_levels.entry.price if buy_price_levels.entry else None
