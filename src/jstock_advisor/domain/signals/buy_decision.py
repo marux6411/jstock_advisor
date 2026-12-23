@@ -96,6 +96,7 @@ def decide_buy_action(
     valuation_dispersion_ratio: float | None,
     buy_price_reliability: BuyPriceReliability | None = None,
     basis_consistency: BasisConsistency | None = None,
+    buy_prices_not_positive: bool = False,
     config: BuyDecisionRulesConfig,
 ) -> BuyActionDecision:
     """第3段階: 現在価格での購入判断。
@@ -116,6 +117,18 @@ def decide_buy_action(
                 message="現在値と買付価格3段階を比較して仮判定した",
                 actual_value=current_price,
                 threshold_value=buy_price_levels.entry.price,
+            )
+        )
+    elif buy_prices_not_positive:
+        # Issue #51: 購入判断基準価格は在るが、1円未満のため3段のどれかが0円以下に
+        # なり、価格なしにした。NO_VALUATION_ANCHOR(基準価格が無い)とは事実が違う。
+        reasons.append(
+            BuyDecisionReason(
+                code="BUY_PRICE_NOT_POSITIVE",
+                message=(
+                    "購入判断基準価格が1円未満で買付価格が0円以下になるため、"
+                    "自動の買付価格を生成していない"
+                ),
             )
         )
     else:

@@ -2921,3 +2921,30 @@ def test_issue_685_sweep_upside_pct_and_pure_hold_audit_lines_use_two_decimals(
     hold_lines = _profit_taking_hold_audit_lines(audit_entry)
     assert "含み益率：29.95%（利確の監視を始める水準：30.00%）" in hold_lines
     assert "想定上限価格までの上値余地：9.95%" in hold_lines
+
+
+def test_issue_51_buy_price_not_positive_shows_its_own_reason(tmp_path: Path) -> None:
+    """Issue #51: 基準価格は在るが1円未満で買付価格が無い場合、「適正価格を決定
+    できませんでした」(NO_VALUATION_ANCHOR)ではなく、事実に合う理由を出す。"""
+    _seed_batch(tmp_path, "batch-1", "8306")
+    _save_buy_recommendation(
+        tmp_path,
+        buy_action=BuyAction.WATCH_FOR_PRICE,
+        raw_buy_action=BuyAction.WATCH_FOR_PRICE,
+        buy_prices=BuyPriceLevels(),
+        buy_decision_reasons=(BuyDecisionReason(code="BUY_PRICE_NOT_POSITIVE", message="x"),),
+    )
+    _save_eval_record(
+        tmp_path,
+        "batch-1",
+        "8306",
+        purchase_category=PurchaseCategory.WATCH_FOR_PRICE,
+        final_buy_action=BuyAction.WATCH_FOR_PRICE,
+        recommendation_id="rec-1",
+    )
+    service = _service(tmp_path)
+
+    text = service.build_buy_analysis_text("8306")
+
+    assert "購入判断基準価格が1円未満のため、買付価格（打診・標準・積極）を出していません。" in text
+    assert "適正価格を決定できませんでした" not in text

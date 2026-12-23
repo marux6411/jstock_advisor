@@ -2463,3 +2463,41 @@ def test_safety_facts_are_unset_on_the_excluded_and_disclosure_unavailable_paths
     assert unavailable.buy_action == BuyAction.DATA_INSUFFICIENT
     assert unavailable.recommendation is None
     assert unavailable.safety_facts is None
+
+
+@pytest.mark.parametrize("anchor", [Decimal("0.5"), Decimal("0.65"), Decimal("-100")])
+def test_issue_51_tiny_or_negative_anchor_yields_no_prices_instead_of_failing(
+    monkeypatch: pytest.MonkeyPatch, anchor: Decimal
+) -> None:
+    """Issue #51 B5: 基準価格が1円未満で買付価格が0円以下になる場合、analyze()は
+    例外にならず(従来: 打診0円で現在値÷打診の割り算が失敗、負の基準価格で
+    3段の順序の検査が失敗)、価格なしの推奨を作る。理由はBUY_PRICE_NOT_POSITIVEで、
+    NO_VALUATION_ANCHOR(基準価格が無い)は付けない。"""
+    from jstock_advisor.domain.valuation.valuation_methods import ValuationAnchorResult
+
+    monkeypatch.setattr(
+        service_module,
+        "compute_valuation_anchor",
+        lambda *a, **kw: ValuationAnchorResult(anchor=anchor),
+    )
+    outcome = _analyze(monkeypatch, _DISPERSION_STOCK)
+    rec = outcome.recommendation
+    assert rec is not None
+
+    assert rec.valuation_anchor == anchor
+    prices = rec.buy_prices
+    assert prices is None or (prices.entry, prices.standard, prices.strong) == (None, None, None)
+    assert rec.entry_buy_price is None
+    assert rec.standard_buy_price is None
+    assert rec.strong_buy_price is None
+    assert rec.required_decline_to_entry_pct is None
+
+    codes = [r.code for r in rec.buy_decision_reasons]
+    assert "BUY_PRICE_NOT_POSITIVE" in codes
+    assert "NO_VALUATION_ANCHOR" not in codes
+    facts = rec.buy_score_input_facts
+    assert facts is not None
+    assert facts["no_valuation_anchor_reason"] is None
+
+    assert rec.buy_action in (BuyAction.WATCH_FOR_PRICE, BuyAction.NOT_ATTRACTIVE)
+    assert rec.buy_action not in BUY_FAMILY_ACTIONS
