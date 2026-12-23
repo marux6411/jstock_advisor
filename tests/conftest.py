@@ -59,6 +59,10 @@ _store_dir_counter = itertools.count()
 #: このセッション(worker)で割り当てた『`tmp_path` を使わない』既定の store のパス。
 #: セッションの終わりに重複が 0 件であることを検査する(一意性は 1 件のテストでは証明できない)
 _assigned_store_dirs: list[Path] = []
+#: `_assigned_store_dirs` と同じ中身の集合。割り当ての時の重複の確かめに使う(Issue #50)。
+#: list の頭からの探索は、割り当ての件数の二乗に比例して遅くなる(CI で約 1.6 万件)。
+#: list は、セッション終了時の重複の数え方と、記録の順序の契約テストのために残す
+_assigned_store_dir_set: set[Path] = set()
 
 
 def duplicated_store_dirs(paths: Sequence[Path]) -> list[Path]:
@@ -82,8 +86,9 @@ def _assign_default_store_dir(base: Path) -> Path:
     xdist でも失敗として現れるのはこの『その場の失敗』である。
     """
     store_dir = base / "default_store" / f"t{next(_store_dir_counter)}"
-    duplicated = store_dir in _assigned_store_dirs
+    duplicated = store_dir in _assigned_store_dir_set
     _assigned_store_dirs.append(store_dir)
+    _assigned_store_dir_set.add(store_dir)
     if duplicated:
         raise AssertionError(f"default store dir assigned to more than one test: {store_dir}")
     return store_dir

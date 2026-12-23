@@ -39,6 +39,8 @@ concurrency:
 jobs:
   branch-full-pytest:
     runs-on: ubuntu-latest
+    # Issue #50: ci.yml の test job と同じ(worker の hang で既定の 360 分を待たない)。
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +64,7 @@ jobs:
       - if: steps.open-pr.outputs.open_pr != 'true'
         run: pip install -r requirements-lock.txt
       - if: steps.open-pr.outputs.open_pr != 'true' && steps.classify.outputs.markdown_only != 'true'
-        run: python -m pytest tests -q --durations=50
+        run: python -m pytest tests -q --durations=50 -n 4 --dist loadfile
       - if: steps.open-pr.outputs.open_pr != 'true' && steps.classify.outputs.markdown_only == 'true'
         run: echo "Markdown-only change - full pytest skipped (running the Markdown-reading subset only)"
       - if: steps.open-pr.outputs.open_pr != 'true' && steps.classify.outputs.markdown_only == 'true'

@@ -173,6 +173,47 @@ def test_the_full_pytest_step_is_identical_to_the_one_in_ci_yml() -> None:
     assert "steps.classify.outputs.markdown_only != 'true'" in branch["if"]
 
 
+def test_the_full_pytest_runs_on_4_workers_distributed_by_file() -> None:
+    """Issue #50: 全体 pytest は `-n 4 --dist loadfile` で流す(ci.yml と ci-branch.yml の両方)。
+
+    ★ `--dist loadfile` を変えない ★。file の全体を 1 つの process で流すことに頼るテストがある
+    (module の global で子の pytest の起動回数を数える `test_issue_277_cohort_markers.py`、
+    module scope の fixture)。`--dist load` / `worksteal` では file が worker に分かれて壊れる。
+    worker の数は固定する(`-n auto` にしない。runner の CPU 数で変わると時間を比べられない)。
+    subset の step(Markdown だけの変更)は並列にしない(件数が少ない)。
+    """
+    ci_steps = _load(_CI_YML)["jobs"]["test"]["steps"]
+    ci = next(s for s in ci_steps if "python -m pytest tests -q" in str(s.get("run", "")))
+    for step in (ci, _step("python -m pytest tests -q")):
+        words = shlex.split(step["run"])
+        assert words[words.index("-n") + 1] == "4"
+        assert words[words.index("--dist") + 1] == "loadfile"
+        assert words.count("-n") == 1
+        assert words.count("--dist") == 1
+        assert not any(w.startswith(("--numprocesses", "--dist=", "-n=")) for w in words)
+    for subset in (
+        next(s for s in ci_steps if "ci_markdown_subset.txt" in str(s.get("run", ""))),
+        _step("ci_markdown_subset.txt"),
+    ):
+        assert "-n" not in shlex.split(subset["run"].split("$(")[0])
+
+
+def test_the_full_pytest_jobs_have_a_40_minute_timeout() -> None:
+    """Issue #50: worker が止まったときに既定の 360 分を待たない(時間切れは job の失敗になる)。"""
+    assert _load(_CI_YML)["jobs"]["test"]["timeout-minutes"] == 40
+    assert _load(_BRANCH_YML)["jobs"]["branch-full-pytest"]["timeout-minutes"] == 40
+
+
+def test_the_ci_lock_has_pytest_xdist_for_the_parallel_run() -> None:
+    """Issue #50: `-n` は pytest-xdist が無いと『unrecognized arguments』で落ちる。
+
+    lock に版を固定する。
+    """
+    lines = (_ROOT / "requirements-lock.txt").read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("pytest-xdist==") for line in lines)
+    assert any(line.startswith("execnet==") for line in lines)
+
+
 def test_the_markdown_only_subset_semantics_of_866_are_kept() -> None:
     subset = _step("ci_markdown_subset.txt")
     ci_steps = _load(_CI_YML)["jobs"]["test"]["steps"]

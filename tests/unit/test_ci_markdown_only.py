@@ -746,6 +746,8 @@ def test_the_runner_resource_step_is_measurement_only_and_cannot_fail_the_job() 
     assert "id" not in step  # 他の step が出力を参照する経路を作らない
     run = str(step["run"])
     assert "nproc" in run and "free -m" in run
+    # Issue #50: CPU の型番の記録(runner の時間の幅の原因を見分けるため)
+    assert "lscpu" in run.split()
     assert "pytest" not in run  # テストを起動しない
     assert "GITHUB_OUTPUT" not in run  # 判定の output へ書かない(classify だけが書く)
 
