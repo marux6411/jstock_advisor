@@ -6562,6 +6562,7 @@ AI 自身は設定しない。次の手順は USER が行う。
 **この検査で拾えない書き方**(テストが、拾えないことを固定している):
 
 ・動的な名前: `getattr` / `setattr` の第 2 引数が計算された文字列、`vars()`・`__dict__` 経由、`sys.modules[...]` の参照
+・組み込み・実行環境への別の入口: `globals()`・関数の `__globals__` の `'__builtins__'` の key、frame の `f_builtins`(`sys._getframe()`・`inspect.currentframe()`)、module の loader(`__loader__`・`__spec__.loader`)、`object.__subclasses__()` から import 済みの class へたどる書き方
 ・ライブラリの内部: 依存するライブラリが中で開く接続・thread・子プロセス(src の外は数えない)
 ・固定した呼出箇所の中身: URL・header・本文・`method` の値の変更(同じ呼出箇所のまま送り先を変える、など)
 ・src の外: `scripts/`・`tests/`・`infra/` のコード、entry point による plugin
