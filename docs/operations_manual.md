@@ -6569,3 +6569,112 @@ AI 自身は設定しない。次の手順は USER が行う。
 ・src の外: `scripts/`・`tests/`・`infra/` のコード、entry point による plugin
 ・実行時に作るコード: pickle の読込、`types.FunctionType` などでの関数の組立
 ・既に一覧にある手段の使い方の変化: 例えば、一覧の thread が CLI から届くようになる変更
+
+## 45. 評価の予定の行(EvaluationSchedule)の切替・移し替え・数え直しの手順(Issue #52、2026-12-23追加)
+
+定点評価(平日 18:00 の EvaluationFunction)が、毎回 Recommendations と EvaluationResults の全件を読む方式から、
+**未評価で期日の来た「予定の行」だけを読む方式**へ移るための手順である(#48 の案 3 の (i))。
+**実装は既定で無効**(従来の挙動のまま)。各段は**別の Human Gate**で、本節はその順序と確認・戻し方を定める。
+
+### 45.1 何が変わるか(有効にした場合)
+
+```
+推奨の保存(BuyCandidates / BuyCandidateWorker / HoldingsWatchlist / HoldingsWatchlistWorker。書く側)
+    推奨を新しく保存した直後に、評価の期間ごとの予定の行を条件付き PutItem で書く(best-effort)。
+    失敗しても推奨の保存の成否・戻り値・例外は変わらない(WARNING と件数だけが残る)。VALIDATION の推奨には書かない。
+定点評価(EvaluationFunction)
+    評価を保存した(または既に保存済みだった)組の予定の行を「済み」にし、同じ TransactWriteItems で数の行を 1 増やす。
+    済みにできなかったら、その件数を残す(評価は止めない)。
+環境変数(SAM Parameter)
+    EVALUATION_SCHEDULE_WRITE_ENABLED   既定 false。上の書込・済みの印の有無(4 つの書く側 + EvaluationFunction)
+    EVALUATION_SELECTION_MODE           既定 FULL_SCAN。FULL_SCAN / SHADOW / INDEXED(EvaluationFunction のみ)
+```
+
+```
+FULL_SCAN  従来どおり全件を読んで評価する(書込が有効なら、評価した組を済みにする)
+SHADOW     FULL_SCAN と同じ組を評価し、加えて予定の行から集めた組と比べる(差の件数だけを記録する)
+INDEXED    予定の行の GSI の Query と数の行の GetItem だけで対象を集める(全件を読まない)
+           due_count / already_evaluated_count は従来と同じ意味(数の行から出す)
+```
+
+### 45.2 切替の順序(各段が別の Human Gate。順序を入れ替えない)
+
+```
+段 1  deploy(EvaluationScheduleTable・IAM・環境変数を追加。EvaluationScheduleWriteEnabled = false / FULL_SCAN のまま)
+        確認: 日次評価・推奨の保存の挙動が変わっていない(評価の完了ログの数が従来と同じ)
+段 2  書込を有効にする(EvaluationScheduleWriteEnabled = true)
+        ★ 移し替え(段 3)の**前**に行う(段 3 の後に保存される推奨の予定の行を取りこぼさないため)
+        確認: 新しい推奨の保存で、ログに「evaluation schedule write failed」が出ていない
+段 3  移し替えの dry-run(読取のみ) -> USER が実行の可否を判断 -> 移し替えの実行(45.3)
+        ★ 定点評価の実行中(平日 18:00〜18:15 JST 前後)には実行しない(#52 は逐次の実行を前提にする。並行は #53)
+段 4  SHADOW にする(EvaluationSelectionMode = SHADOW)。#52 で定める観測期間、毎回の値を記録する(45.4)
+段 5  INDEXED にする(EvaluationSelectionMode = INDEXED)
+        確認: 評価の完了ログの evaluated / due_horizons / already_evaluated が、直前の SHADOW の期間と連続している
+```
+
+**戻し方。** `EvaluationSelectionMode = FULL_SCAN` に戻せば、次の実行から従来の全件の読取に戻る(予定の行は消さない)。
+書込を false に戻した場合は、その間の推奨に予定の行が無いため、**再び INDEXED へ進む前に段 3 からやり直す**。
+
+### 45.3 移し替えの CLI(既定はローカル・dry-run。Production は明示指定のときだけ)
+
+```
+jstock evaluation schedule-backfill                 # dry-run(既定)。件数だけを出す(何も書かない)
+jstock evaluation schedule-backfill --execute       # 予定の行を書き、数の行を数え直して書く
+```
+
+- 対象の選択は 28.3 節の weekly-aggregate と同じ型である。`--backend local` が既定で、`AWS_LAMBDA_FUNCTION_NAME` が
+  設定されている環境では拒否する。`--backend dynamodb` は `--aws-region` と `--confirm-table`(予定の表の名前の完全一致)が
+  揃わなければ、1 件も読まない・書かない。`--aws-profile` / `--table-prefix` は任意。
+- **冪等である。** 何度実行しても同じ状態になる:
+  未評価の組 → 予定の行を作る(既にあれば何もしない)/ 評価済みなのに未評価のまま残った行 → 済みにする(数は増やさない)/
+  数の行 → 評価済みの組の数で上書きする。数え方は定点評価の全件の読取と同じ部品(同じ期日の計算・同じ評価済みの索引)。
+- 出力は件数だけ(推奨の識別子は出さない): `recommendations_scanned` / `schedule_pairs` / `evaluated_pairs` /
+  `unevaluated_pairs` / `rows_to_write`(dry-run)・`rows_written`(実行)/ `stale_pending_rows` / `stale_pending_completed` /
+  `completed_count_before` / `completed_count_after`。
+- dry-run は読取だけ(Recommendations・EvaluationResults の Scan、予定の表の Query・GetItem)。`--execute` は書込を伴うため、
+  AI の実行では装置(44 節)が拒否する。**実行は USER の承認のうえで、書込の権限を持つ担当が行う。**
+
+### 45.4 SHADOW の期間に記録する値と、INDEXED へ進む条件
+
+各実行の完了の後に、ログの 2 行(`evaluation_handler done:` と `evaluation schedule:`)と、監査記録(run summary)の
+同じ名前の項目を記録する。
+
+```
+全件の読取の値      due_horizons(due_count) / already_evaluated(already_evaluated_count)
+予定の行・数の行の値  shadow_indexed_due_horizons / shadow_indexed_already_evaluated
+差                  shadow_missing(全件の読取にあって予定の行に無い組) / shadow_extra(その逆)
+失敗の数            schedule_mark_failed(済みにできなかった件数)
+```
+
+INDEXED へ進む条件(すべて):
+
+- 観測期間のすべての実行で `shadow_missing = 0` かつ `shadow_extra = 0`
+- 観測期間のすべての実行で、全件の読取の値と予定の行・数の行の値が一致する(due と already_evaluated の両方)
+- `schedule_mark_failed = 0`、かつ書く側のログに「evaluation schedule write failed」「recommendation inserted hook failed」が無い
+  (あれば、原因を確かめてから移し替え(45.3)で補い、観測をやり直す)
+
+ログで探す固定の文言(識別子は推奨の識別子と例外の型だけ):
+
+```
+evaluation schedule write failed; recommendation is saved      書く側。予定の行を書けなかった
+recommendation inserted hook failed; recommendation is saved   書く側。hook 自体が失敗した
+evaluation schedule mark failed; evaluation is saved           EvaluationFunction。済みにできなかった
+evaluation schedule shadow comparison failed                   EvaluationFunction。比べる処理が失敗した(評価は続く)
+```
+
+### 45.5 `config/schedule.yaml` の期間を変えたときの数え直し
+
+営業日の評価の期間(`evaluation_horizons_business_days`)または暦日の期間(`review_improvement.evaluation_horizon_days`)を
+変えると、予定の行と数の行が新しい設定と合わなくなる。次の順で数え直す。
+
+```
+1  EvaluationSelectionMode を FULL_SCAN(または SHADOW)にする(INDEXED のまま設定だけを変えない)
+2  設定の変更を deploy する
+3  移し替えの dry-run -> 実行(45.3)。足した期間の予定の行が作られ、数の行が新しい設定で数え直される
+4  SHADOW で差が 0 であることを確かめてから INDEXED に戻す(45.4)
+```
+
+- 外した期間の予定の行は未評価のまま残るが、INDEXED は設定に無い期間を評価せず、数にも入れない(消さなくてよい)。
+- 休業日の設定(`holiday_calendar`)を変えた場合は、数え直しは要らない。予定の行の期日は「候補を選ぶため」にだけ使い、
+  評価してよいかは毎回、従来と同じ計算で判定する(期日の前後のずれは、Query の 14 日の先読みで吸収する)。
+- 数の行の並行の更新の衝突(評価の並列化)は #53 で扱う。#52 の範囲では、定点評価は 1 つずつ実行される。

@@ -55,9 +55,20 @@ from jstock_advisor.domain.entities.evaluation import (
     EvaluationResult,
     build_evaluation_id,
 )
+from jstock_advisor.domain.entities.evaluation_schedule import (
+    ScheduleAxis,
+    build_schedule_id,
+)
 from jstock_advisor.domain.entities.recommendation import Recommendation
 from jstock_advisor.domain.evaluation_rules import determine_evaluation_label
 from jstock_advisor.domain.jst import evaluation_date_jst, require_timezone_aware, to_jst
+from jstock_advisor.infrastructure.evaluation_schedule_store import (
+    EvaluationScheduleStore,
+    SelectionMode,
+    build_evaluation_schedule_store,
+    schedule_write_enabled,
+    selection_mode_from_env,
+)
 from jstock_advisor.infrastructure.local_repository.evaluation_repository import (
     CompletedHorizonIndex,
     EvaluationResultRepository,
@@ -107,6 +118,41 @@ def resolve_business_day_zero(recommended_at: dt.datetime) -> tuple[dt.date, str
     return recommended_at.date(), EVALUATION_SEMANTICS_V1
 
 
+def evaluation_horizons_for(
+    config: AppConfig, recommendation_type: RecommendationType
+) -> list[int]:
+    """推奨の種類ごとの営業日の評価の期間(`config/schedule.yaml`)。昇順・重複なし。
+
+    評価の側(`_horizons_for`)と、評価の予定の行を作る側(Issue #52)の両方の正本。
+    """
+    horizons_cfg = config.schedule.evaluation_horizons_business_days
+    specific = horizons_cfg.get(recommendation_type.value, [])
+    common = horizons_cfg.get("all_types_common", [])
+    return sorted(set(specific) | set(common))
+
+
+def iter_business_evaluation_dates(
+    recommended_at: dt.datetime, horizons: Sequence[int], calendar: BusinessCalendar
+) -> Iterator[tuple[int, dt.date]]:
+    """営業日の期間ごとの評価基準日を、期間の昇順に返す(打ち切りは呼び出し側が決める)。
+
+    day-zero は `resolve_business_day_zero()`。Issue #113: 直前の期間からの**差分だけ**
+    `add_business_days()` で進める(期間ごとに起点から数え直さない)。評価の側と、評価の
+    予定の行を作る側(Issue #52)の両方がこの関数を使い、期日の計算を 2 か所に書かない。
+    """
+    cursor_date, _semantics = resolve_business_day_zero(recommended_at)
+    cursor_horizon = 0
+    for horizon in horizons:
+        cursor_date = calendar.add_business_days(cursor_date, horizon - cursor_horizon)
+        cursor_horizon = horizon
+        yield horizon, cursor_date
+
+
+def calendar_evaluation_date(recommended_at: dt.datetime, horizon_days: int) -> dt.date:
+    """暦日の期間の評価基準日(推奨の JST 暦日 + 期間)。評価の側と予定の行を作る側の正本。"""
+    return to_jst(recommended_at).date() + dt.timedelta(days=horizon_days)
+
+
 # 振り返り機能改修(週次改善レビュー)で使うJST暦日ベースの既定ホライズン。
 # config/review_improvement.yamlのevaluation_horizon_daysと一致させること。
 _CALENDAR_HORIZON_DAYS = 7
@@ -123,6 +169,12 @@ _PROGRESS_LOG_INTERVAL = 500
 # 1件のRecommendationは最大6horizon × (株価 + ベンチマーク)の取得を行うため、
 # 「開始した1件を必ず最後まで終える」ための余裕として十分な幅を取る。
 DEFAULT_BUDGET_RESERVE_MS = 60_000
+
+# Issue #52: INDEXED / SHADOW で予定の行を読むとき、`due_date` が今日より先の行も
+# この日数ぶんだけ候補に含める。期日は「行を書いた時」の営業日の数え方で計算してあり、
+# 休業日の file の更新などで評価の時の計算と前後しうるため(評価してよいかの判定は、
+# 候補を読んだ後に今と同じ計算で改めて行う)。
+SCHEDULE_LOOKAHEAD_DAYS = 14
 
 
 class RemainingTimeSource(Protocol):
@@ -185,6 +237,20 @@ class EvaluationRunSummary:
     # 翌日の日次実行で
     # 再試行される。0 でなければ、Aggregate 側の障害(権限・テーブル・競合)を調べること。
     aggregate_commit_failed_count: int = 0
+    # Issue #52: 評価の取り出し方(FULL_SCAN / SHADOW / INDEXED)。INDEXED のときも、
+    # due_count / already_evaluated_count は今と同じ意味(数の行 `completed` から出す。
+    # MANAGER の判断 #52 issuecomment-7994585332)。recommendations_scanned は
+    # 「その実行で読んだ推奨の数」で、INDEXED では予定の行に現れた推奨の数になる。
+    selection_mode: str = SelectionMode.FULL_SCAN.value
+    # 評価を保存した組の予定の行を「済み」にできなかった件数(best-effort。翌日に再び済みにする)。
+    schedule_mark_failed_count: int = 0
+    # SHADOW のときだけ値を持つ(それ以外は None)。全件の読取の集合と、予定の行から集めた
+    # 集合の差。missing = 全件の読取にあって予定の行に無い組(漏れ)、extra = その逆。
+    # indexed_* は、予定の行と数の行から出した due_count / already_evaluated_count。
+    shadow_missing_count: int | None = None
+    shadow_extra_count: int | None = None
+    shadow_indexed_due_count: int | None = None
+    shadow_indexed_already_evaluated_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -233,6 +299,7 @@ class _RunAccumulator:
     aggregate_commit_failures: int = 0
     unexpected_failures: int = 0
     invalid_base_prices: int = 0
+    schedule_mark_failures: int = 0
 
 
 @dataclass(frozen=True)
@@ -276,6 +343,34 @@ class _PendingWork:
         return min(dates)
 
 
+@dataclass
+class _ScheduleGroup:
+    """Issue #52 INDEXED: 予定の行を推奨ごとにまとめたもの(推奨の本体は読まない)。"""
+
+    recommended_at: dt.datetime
+    recommendation_type: RecommendationType
+    business: set[int] = field(default_factory=set)
+    calendar: set[int] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class _ShadowComparison:
+    missing: int
+    extra: int
+    indexed_due: int
+    indexed_already_evaluated: int
+
+
+def _pair_set(pending: Sequence[_PendingWork]) -> set[tuple[str, str, int]]:
+    pairs: set[tuple[str, str, int]] = set()
+    for work in pending:
+        for horizon, _date in work.business_horizons:
+            pairs.add((work.recommendation_id, "business", horizon))
+        if work.calendar_horizon is not None:
+            pairs.add((work.recommendation_id, "calendar", work.calendar_horizon[0]))
+    return pairs
+
+
 def _latest_bar_on_or_before(bars: list[PriceBar], target: dt.date) -> PriceBar | None:
     candidates = [b for b in bars if b.date <= target]
     if not candidates:
@@ -303,6 +398,8 @@ class RecommendationEvaluationService:
         benchmark_symbol: str = DEFAULT_BENCHMARK_SYMBOL,
         aggregate_store: WeeklyEvaluationAggregateStore | None = None,
         aggregate_write: bool | None = None,
+        schedule_store: EvaluationScheduleStore | None = None,
+        selection_mode: SelectionMode | None = None,
     ) -> None:
         self._market_data = market_data_provider
         self._config = config
@@ -316,6 +413,18 @@ class RecommendationEvaluationService:
             aggregate_write_enabled() if aggregate_write is None else aggregate_write
         )
         self._aggregate_store = aggregate_store
+        # Issue #52: 既定は環境変数(EVALUATION_SELECTION_MODE)。未設定 = FULL_SCAN(今と同じ)。
+        # 予定の表(schedule_store)を渡さず、EVALUATION_SCHEDULE_WRITE_ENABLED も true でない
+        # FULL_SCAN では、済みの印を付けない(今と同じ動作)。SHADOW / INDEXED と、書込が
+        # 有効な FULL_SCAN は予定の表が要るので、渡されなければ既定の工場で作る。
+        self._selection_mode = (
+            selection_mode_from_env() if selection_mode is None else selection_mode
+        )
+        if schedule_store is None and (
+            self._selection_mode is not SelectionMode.FULL_SCAN or schedule_write_enabled()
+        ):
+            schedule_store = build_evaluation_schedule_store()
+        self._schedule_store = schedule_store
 
     # --- 公開エントリポイント --------------------------------------------
 
@@ -395,17 +504,36 @@ class RecommendationEvaluationService:
         started_at = time.monotonic()
         today_jst = evaluation_date_jst(now)
 
-        # Phase 0: 評価済み索引をrun開始時に1回だけ構築する(Issue #113 原因1)。
-        index = self._evaluations.load_completed_horizon_index()
+        shadow: _ShadowComparison | None = None
+        if self._selection_mode is SelectionMode.INDEXED:
+            # Issue #52: 2 つの表の全件を読まない。未評価で期日の来た予定の行だけを Query で
+            # 読み、評価してよいかは今と同じ計算で判定する。評価済みの索引は空で始める
+            # (run の中で保存した分の二重保存の防止にだけ使う)。
+            index = CompletedHorizonIndex()
+            pending, scanned, due_count, already_evaluated = self._collect_indexed_pending_work(
+                today_jst,
+                include_business=include_business,
+                calendar_horizon_days=calendar_horizon_days,
+            )
+        else:
+            # Phase 0: 評価済み索引をrun開始時に1回だけ構築する(Issue #113 原因1)。
+            index = self._evaluations.load_completed_horizon_index()
 
-        # Phase 1: Recommendationを1回だけストリーミング走査し、
-        # 「dueかつ未評価」の軽量な作業一覧を作る(本体は保持しない。原因2)。
-        pending, scanned, due_count, already_evaluated = self._collect_pending_work(
-            today_jst,
-            index,
-            include_business=include_business,
-            calendar_horizon_days=calendar_horizon_days,
-        )
+            # Phase 1: Recommendationを1回だけストリーミング走査し、
+            # 「dueかつ未評価」の軽量な作業一覧を作る(本体は保持しない。原因2)。
+            pending, scanned, due_count, already_evaluated = self._collect_pending_work(
+                today_jst,
+                index,
+                include_business=include_business,
+                calendar_horizon_days=calendar_horizon_days,
+            )
+            if self._selection_mode is SelectionMode.SHADOW:
+                shadow = self._compare_with_schedule(
+                    pending,
+                    today_jst,
+                    include_business=include_business,
+                    calendar_horizon_days=calendar_horizon_days,
+                )
         # backlogは「最も古い未処理horizonを持つRecommendation」から消化する
         # (古い評価をskipしない)。**推奨日順ではない**——推奨日が古くても
         # 未評価horizonの評価基準日が新しいことがあり、両者は
@@ -464,9 +592,7 @@ class RecommendationEvaluationService:
                 # 伝える(Issue #59 Phase B2 の契約。「データ無し」へ潰さない・障害中に推奨ごとに
                 # provider を叩き続けない)。受け止めるのは、それ以外の推奨1件に固有の例外だけ。
                 try:
-                    self._evaluate_pending_work(
-                        work, recommendation, now, index, market_data, acc
-                    )
+                    self._evaluate_pending_work(work, recommendation, now, index, market_data, acc)
                 except _MarketDataFetchError as failure:
                     raise failure.original from None
                 except Exception as exc:  # noqa: BLE001 - 1件の失敗で残りの評価を止めない
@@ -505,6 +631,14 @@ class RecommendationEvaluationService:
             calendar_evaluated_count=acc.calendar_evaluated,
             concurrent_conflict_count=acc.concurrent_conflicts,
             aggregate_commit_failed_count=acc.aggregate_commit_failures,
+            selection_mode=self._selection_mode.value,
+            schedule_mark_failed_count=acc.schedule_mark_failures,
+            shadow_missing_count=shadow.missing if shadow is not None else None,
+            shadow_extra_count=shadow.extra if shadow is not None else None,
+            shadow_indexed_due_count=shadow.indexed_due if shadow is not None else None,
+            shadow_indexed_already_evaluated_count=(
+                shadow.indexed_already_evaluated if shadow is not None else None
+            ),
             business_skipped_count=acc.business_skipped,
             calendar_skipped_count=acc.calendar_skipped,
             backlog_remaining=(due_count - already_evaluated) - len(acc.evaluated),
@@ -579,6 +713,146 @@ class RecommendationEvaluationService:
 
         return pending, scanned, due_count, already_evaluated
 
+    def _collect_indexed_pending_work(
+        self,
+        today_jst: dt.date,
+        *,
+        include_business: bool,
+        calendar_horizon_days: int | None,
+    ) -> tuple[list[_PendingWork], int, int, int]:
+        """Issue #52 INDEXED: 予定の行から「dueかつ未評価」の作業一覧を作る(全件を読まない)。
+
+        戻り値は `_collect_pending_work()` と同じ形(pending, scanned, due_count,
+        already_evaluated_count)。due_count / already_evaluated_count は今と同じ意味である
+        (MANAGER の判断 #52 issuecomment-7994585332):
+          already_evaluated_count = 数の行 `completed`(run の開始の時点)
+          due_count               = それ + 開始の時点で期日が来ていた未評価の組の数
+        ★ 数の行は 2 つの軸(営業日・暦日)の合計である。2 つの値が今と一致するのは、
+          両方の軸を 1 回で評価する実行(`run_due_evaluations_single_pass`。Lambda・CLI の
+          経路)である。片方の軸だけの実行では、already_evaluated_count に他方の軸の分が入る。
+        scanned は、読んだ予定の行に現れた推奨の数。
+        """
+        store = self._require_schedule_store()
+        completed = store.get_completed_count()
+        until = today_jst + dt.timedelta(days=SCHEDULE_LOOKAHEAD_DAYS)
+        groups: dict[str, _ScheduleGroup] = {}
+        for entry in store.iter_pending(until):
+            group = groups.get(entry.recommendation_id)
+            if group is None:
+                group = groups[entry.recommendation_id] = _ScheduleGroup(
+                    recommended_at=entry.recommended_at,
+                    recommendation_type=entry.recommendation_type,
+                )
+            if entry.axis == "business":
+                group.business.add(entry.horizon)
+            else:
+                group.calendar.add(entry.horizon)
+
+        pending: list[_PendingWork] = []
+        pending_pairs = 0
+        for recommendation_id, group in groups.items():
+            business_horizons: list[tuple[int, dt.date]] = []
+            if include_business and group.business:
+                for horizon, evaluation_date in self._due_business_horizons_at(
+                    group.recommended_at, group.recommendation_type, today_jst
+                ):
+                    if horizon in group.business:
+                        business_horizons.append((horizon, evaluation_date))
+            calendar_horizon: tuple[int, dt.date] | None = None
+            if calendar_horizon_days is not None and calendar_horizon_days in group.calendar:
+                target = calendar_evaluation_date(group.recommended_at, calendar_horizon_days)
+                if target <= today_jst:
+                    calendar_horizon = (calendar_horizon_days, target)
+            if business_horizons or calendar_horizon is not None:
+                pending_pairs += len(business_horizons) + (1 if calendar_horizon else 0)
+                pending.append(
+                    _PendingWork(
+                        recommendation_id=recommendation_id,
+                        recommended_at=group.recommended_at,
+                        business_horizons=tuple(business_horizons),
+                        calendar_horizon=calendar_horizon,
+                    )
+                )
+        return pending, len(groups), completed + pending_pairs, completed
+
+    def _compare_with_schedule(
+        self,
+        pending: Sequence[_PendingWork],
+        today_jst: dt.date,
+        *,
+        include_business: bool,
+        calendar_horizon_days: int | None,
+    ) -> _ShadowComparison | None:
+        """Issue #52 SHADOW: 全件の読取の集合と、予定の行から集めた集合を比べる(件数だけ)。
+
+        比べる処理の失敗で評価を止めない(評価は全件の読取の集合で行う)。失敗したら None。
+        """
+        try:
+            indexed, _scanned, indexed_due, indexed_already = self._collect_indexed_pending_work(
+                today_jst,
+                include_business=include_business,
+                calendar_horizon_days=calendar_horizon_days,
+            )
+        except Exception as exc:  # noqa: BLE001 - 比べるだけの処理。評価は止めない
+            logger.warning(
+                "evaluation schedule shadow comparison failed exception=%s", type(exc).__name__
+            )
+            return None
+        full_pairs = _pair_set(pending)
+        indexed_pairs = _pair_set(indexed)
+        comparison = _ShadowComparison(
+            missing=len(full_pairs - indexed_pairs),
+            extra=len(indexed_pairs - full_pairs),
+            indexed_due=indexed_due,
+            indexed_already_evaluated=indexed_already,
+        )
+        logger.info(
+            "evaluation schedule shadow: missing=%d extra=%d indexed_due_horizons=%d "
+            "indexed_already_evaluated=%d",
+            comparison.missing,
+            comparison.extra,
+            comparison.indexed_due,
+            comparison.indexed_already_evaluated,
+        )
+        return comparison
+
+    def _require_schedule_store(self) -> EvaluationScheduleStore:
+        if self._schedule_store is None:
+            self._schedule_store = build_evaluation_schedule_store()
+        return self._schedule_store
+
+    def _mark_schedule_completed(
+        self,
+        recommendation_id: str,
+        axis: ScheduleAxis,
+        horizon: int,
+        now: dt.datetime,
+        acc: _RunAccumulator,
+    ) -> None:
+        """Issue #52: 評価の結果を保存した(または既にあった)組の予定の行を済みにする。
+
+        評価の結果の `insert_if_absent` が返った後だけに呼ぶ(結果の無い「済み」を作らない)。
+        予定の行が無い(移し替えの前)・既に済みのときは、何も書かない(数の行も増えない)。
+        失敗しても評価は止めない(件数を残す。未評価のまま残った行は、翌日に同じ組を読み、
+        `insert_if_absent` が False を返した後に済みにする)。
+        """
+        if self._schedule_store is None:
+            return
+        try:
+            self._schedule_store.mark_completed(
+                build_schedule_id(recommendation_id, axis, horizon), now
+            )
+        except Exception as exc:  # noqa: BLE001 - best-effort。評価の保存は済んでいる
+            acc.schedule_mark_failures += 1
+            logger.warning(
+                "evaluation schedule mark failed; evaluation is saved "
+                "recommendation_id=%s axis=%s horizon=%d exception=%s",
+                recommendation_id,
+                axis,
+                horizon,
+                type(exc).__name__,
+            )
+
     def _evaluate_pending_work(
         self,
         work: _PendingWork,
@@ -625,9 +899,15 @@ class RecommendationEvaluationService:
                     recommendation, horizon, axis="business", semantics_version=semantics_version
                 )
                 index.record_business_horizon(recommendation.recommendation_id, horizon)
+                self._mark_schedule_completed(
+                    recommendation.recommendation_id, "business", horizon, now, acc
+                )
                 acc.concurrent_conflicts += 1
                 continue
             index.record_business_horizon(recommendation.recommendation_id, horizon)
+            self._mark_schedule_completed(
+                recommendation.recommendation_id, "business", horizon, now, acc
+            )
             acc.evaluated.append(result)
             acc.business_evaluated += 1
 
@@ -669,9 +949,15 @@ class RecommendationEvaluationService:
         if not inserted:
             self._record_conflict(recommendation, horizon_days, axis="calendar")
             index.record_calendar_horizon(recommendation.recommendation_id, horizon_days)
+            self._mark_schedule_completed(
+                recommendation.recommendation_id, "calendar", horizon_days, now, acc
+            )
             acc.concurrent_conflicts += 1
             return
         index.record_calendar_horizon(recommendation.recommendation_id, horizon_days)
+        self._mark_schedule_completed(
+            recommendation.recommendation_id, "calendar", horizon_days, now, acc
+        )
         acc.evaluated.append(result)
         acc.calendar_evaluated += 1
 
@@ -777,10 +1063,7 @@ class RecommendationEvaluationService:
     # --- due判定 -----------------------------------------------------------
 
     def _horizons_for(self, recommendation_type: RecommendationType) -> list[int]:
-        horizons_cfg = self._config.schedule.evaluation_horizons_business_days
-        specific = horizons_cfg.get(recommendation_type.value, [])
-        common = horizons_cfg.get("all_types_common", [])
-        return sorted(set(specific) | set(common))
+        return evaluation_horizons_for(self._config, recommendation_type)
 
     def _due_business_horizons(
         self, recommendation: Recommendation, today_jst: dt.date
@@ -804,22 +1087,30 @@ class RecommendationEvaluationService:
         単調非減少であることに基づく(より長いhorizonの評価日が
         より早くなることはない)。
         """
-        start_date, _semantics = resolve_business_day_zero(recommendation.recommended_at)
+        return self._due_business_horizons_at(
+            recommendation.recommended_at, recommendation.recommendation_type, today_jst
+        )
+
+    def _due_business_horizons_at(
+        self,
+        recommended_at: dt.datetime,
+        recommendation_type: RecommendationType,
+        today_jst: dt.date,
+    ) -> list[tuple[int, dt.date]]:
+        """`_due_business_horizons()` の本体。推奨の本体を読まずに判定できるよう、
+        判定に使う 2 つの値(推奨の時刻・種類)だけを受け取る(Issue #52 の INDEXED)。"""
         due: list[tuple[int, dt.date]] = []
-        cursor_date = start_date
-        cursor_horizon = 0
-        for horizon in self._horizons_for(recommendation.recommendation_type):
-            cursor_date = self._calendar.add_business_days(cursor_date, horizon - cursor_horizon)
-            cursor_horizon = horizon
-            if cursor_date > today_jst:
+        for horizon, evaluation_date in iter_business_evaluation_dates(
+            recommended_at, self._horizons_for(recommendation_type), self._calendar
+        ):
+            if evaluation_date > today_jst:
                 break
-            due.append((horizon, cursor_date))
+            due.append((horizon, evaluation_date))
         return due
 
     @staticmethod
     def _calendar_evaluation_date(recommendation: Recommendation, horizon_days: int) -> dt.date:
-        recommendation_date_jst = to_jst(recommendation.recommended_at).date()
-        return recommendation_date_jst + dt.timedelta(days=horizon_days)
+        return calendar_evaluation_date(recommendation.recommended_at, horizon_days)
 
     # --- 評価1件 -----------------------------------------------------------
 

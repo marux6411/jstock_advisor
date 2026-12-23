@@ -172,6 +172,19 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         outcome.unexpected_failure_count,
         outcome.invalid_base_price_count,
     )
+    # Issue #52: 評価の取り出し方(FULL_SCAN / SHADOW / INDEXED)と、予定の行の数(数字だけ)。
+    # SHADOW では、全件の読取の値(上の行)と、予定の行・数の行の値を並べて残す。
+    logger.info(
+        "evaluation schedule: selection_mode=%s schedule_mark_failed=%d "
+        "shadow_missing=%s shadow_extra=%s shadow_indexed_due_horizons=%s "
+        "shadow_indexed_already_evaluated=%s",
+        summary.selection_mode,
+        summary.schedule_mark_failed_count,
+        summary.shadow_missing_count,
+        summary.shadow_extra_count,
+        summary.shadow_indexed_due_count,
+        summary.shadow_indexed_already_evaluated_count,
+    )
     if summary.backlog_remaining > 0:
         # backlog recovery中であることを明示する(catch-up期間中のweekly-reviewは
         # 通常週と同等に解釈できない。docs/functional_spec.md 12.4節参照)。

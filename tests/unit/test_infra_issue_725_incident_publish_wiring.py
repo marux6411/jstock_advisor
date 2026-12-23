@@ -241,19 +241,26 @@ _EXPECTED_ENV_KEYS = {
         "BUY_CANDIDATE_QUEUE_URL",
         "BUY_CANDIDATE_SQS_DISPATCH_ENABLED",
         "CANDIDATE_UNIVERSE_CACHE_BUCKET",
+        # #52: 推奨の保存の後に評価の予定の行を書くかどうか(意図して追加)
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
     "BuyCandidateWorkerFunction": [
         "ALLOCATION_SHADOW_REF_KEY_SECRET_ARN",
         "CANDIDATE_UNIVERSE_CACHE_BUCKET",
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
     "HoldingsWatchlistFunction": [
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
         "HOLDINGS_WATCHLIST_QUEUE_URL",
         "HOLDINGS_WATCHLIST_SQS_DISPATCH_ENABLED",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
-    "HoldingsWatchlistWorkerFunction": ["INCIDENT_NOTIFICATION_TOPIC_ARN"],
+    "HoldingsWatchlistWorkerFunction": [
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
+        "INCIDENT_NOTIFICATION_TOPIC_ARN",
+    ],
     "WatchlistDispatcherFunction": [
         "ALLOW_FULL_MARKET_SCREENING",
         "CANDIDATE_UNIVERSE_CACHE_BUCKET",
@@ -273,6 +280,9 @@ _EXPECTED_ENV_KEYS = {
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
     "EvaluationFunction": [
+        # #52: 予定の行の書込の有無と、評価の取り出し方(意図して追加)
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
+        "EVALUATION_SELECTION_MODE",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
         "WEEKLY_AGGREGATE_WRITE_ENABLED",
         "WEEKLY_EVALUATION_AGGREGATE_TABLE",
@@ -295,6 +305,8 @@ _EXPECTED_STATEMENT_SIDS = {
         "AvailableCashReadOnly",
         # #925 kv1: 鍵の Secret 1 つの GetSecretValue だけ。意図して追加
         "OwnerRefKeyReadOnly",
+        # #52: 評価の予定の行の条件付き PutItem だけ。意図して追加(末尾)
+        "PutEvaluationScheduleRows",
     ],
     "BuyCandidateWorkerFunction": [
         "DynamoDbCrudAccess",
@@ -303,17 +315,20 @@ _EXPECTED_STATEMENT_SIDS = {
         "PublishIncidentNotification",
         "AvailableCashReadOnly",
         "OwnerRefKeyReadOnly",
+        "PutEvaluationScheduleRows",
     ],
     "HoldingsWatchlistFunction": [
         "DynamoDbCrudAccess",
         "DynamoDbReadOnlyAccess",
         None,
         "PublishIncidentNotification",
+        "PutEvaluationScheduleRows",
     ],
     "HoldingsWatchlistWorkerFunction": [
         "DynamoDbCrudAccess",
         "DynamoDbReadOnlyAccess",
         "PublishIncidentNotification",
+        "PutEvaluationScheduleRows",
     ],
     "WatchlistDispatcherFunction": [
         "DynamoDbCrudAccess",
@@ -336,6 +351,9 @@ _EXPECTED_STATEMENT_SIDS = {
         "UpdateWeeklyEvaluationAggregate",
         "PutEvaluationRunSummaryAudit",
         "PublishIncidentNotification",
+        # #52: 予定の行の Query / GetItem と、済みにする UpdateItem(意図して追加・末尾)
+        "ReadPendingEvaluationSchedule",
+        "CompleteEvaluationSchedule",
     ],
     # Issue #670(HF-5): PublishIncidentNotificationは意図して追加(末尾)
     "LineWebhookFunction": [
@@ -347,14 +365,15 @@ _EXPECTED_STATEMENT_SIDS = {
 }
 # Policiesのエントリ数(SAMのpolicy templateを含む。配線で+1)
 _EXPECTED_POLICY_ENTRIES = {
-    "BuyCandidatesFunction": 8,
-    "BuyCandidateWorkerFunction": 5,
-    "HoldingsWatchlistFunction": 5,
-    "HoldingsWatchlistWorkerFunction": 2,
+    # #52: 4 つの推奨の書込の関数と EvaluationFunction に、予定の行の Statement を 1 つずつ追加
+    "BuyCandidatesFunction": 9,
+    "BuyCandidateWorkerFunction": 6,
+    "HoldingsWatchlistFunction": 6,
+    "HoldingsWatchlistWorkerFunction": 3,
     "WatchlistDispatcherFunction": 5,
     "WatchlistWorkerFunction": 4,
     "WatchlistTerminalFailureHandlerFunction": 17,
-    "EvaluationFunction": 5,
+    "EvaluationFunction": 6,
     "LineWebhookFunction": 11,
 }
 

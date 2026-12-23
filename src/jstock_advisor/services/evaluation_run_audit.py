@@ -165,6 +165,14 @@ def _build_output_values(summary: EvaluationRunSummary) -> dict[str, Any]:
         "concurrent_conflict_count": summary.concurrent_conflict_count,
         # Issue #537: 週次評価集計の更新失敗により、保存しなかった評価の件数(翌日に再試行)。
         "aggregate_commit_failed_count": summary.aggregate_commit_failed_count,
+        # Issue #52: 評価の取り出し方と、予定の行の済みの印の失敗数・SHADOW の差(追加の項目)。
+        # SHADOW 以外では shadow_* は None(比べていないことを 0 と区別する)。
+        "selection_mode": summary.selection_mode,
+        "schedule_mark_failed_count": summary.schedule_mark_failed_count,
+        "shadow_missing_count": summary.shadow_missing_count,
+        "shadow_extra_count": summary.shadow_extra_count,
+        "shadow_indexed_due_count": summary.shadow_indexed_due_count,
+        "shadow_indexed_already_evaluated_count": summary.shadow_indexed_already_evaluated_count,
     }
 
 

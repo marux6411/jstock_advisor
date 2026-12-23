@@ -315,6 +315,11 @@ _EXPECTED_INVENTORY: dict[str, dict[_Use, int]] = {
         ("use", "_post_messages", f"{_URLLIB}.Request", "data,headers,method"): 1,
         ("use", "_post_messages", f"{_URLLIB}.urlopen", "timeout"): 1,
     },
+    # Issue #52: ローカル実装の Lock だけ(weekly_evaluation_aggregate_store と同じ型)
+    "infrastructure/evaluation_schedule_store.py": {
+        ("import", "<module>", "threading"): 1,
+        ("use", "LocalEvaluationScheduleStore.__init__", "threading.Lock", ""): 1,
+    },
     "infrastructure/weekly_evaluation_aggregate_store.py": {
         ("import", "<module>", "threading"): 1,
         ("use", "LocalWeeklyEvaluationAggregateStore.__init__", "threading.Lock", ""): 1,

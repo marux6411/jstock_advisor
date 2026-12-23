@@ -824,7 +824,7 @@ def test_every_command_runs_under_the_guard(as_kind: Callable[[ExecutionKind], N
     root = get_command(app)
     assert type(root) is production_write_guard.GuardedRootGroup
     leaves = _leaves(root)
-    assert len(leaves) == 100
+    assert len(leaves) == 101
     as_kind(ExecutionKind.RESTRICTED_AI)
     for path, leaf in leaves:
         leaf.params = []
