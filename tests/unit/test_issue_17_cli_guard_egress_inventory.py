@@ -135,6 +135,9 @@ _ATTRIBUTES = frozenset(
     }
 )
 _BUILTINS = frozenset({"__import__", "eval", "exec", "compile"})
+#: 組み込みの名前空間そのもの。`__builtins__['__import__']`・`__builtins__.__import__` は、名前と
+#: しての呼出(`_BUILTINS`)でも module(`builtins`)でも拾えないので、名前の参照を数える(Issue #17)。
+_BUILTINS_NAMESPACE = "__builtins__"
 
 #: 1 件 = (種類, 囲む関数, 手段, キーワード引数の名前〔呼出でなければ "-"〕)。
 _Use = tuple[str, ...]
@@ -237,6 +240,8 @@ class _Scanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
+        if node.id == _BUILTINS_NAMESPACE and node.id not in self._aliases:
+            self._add("name", node.id)
         if node.id in self._aliases:
             self._use(node)
 
@@ -343,6 +348,8 @@ def test_egress_inventory_is_fixed() -> None:
         pytest.param(
             "from builtins import __import__ as imp\nimp('x')\n", id="from-builtins-import"
         ),
+        pytest.param("__builtins__['__import__']('x')\n", id="builtins-namespace-item"),
+        pytest.param("__builtins__.__import__('x')\n", id="builtins-namespace-attribute"),
         pytest.param("import ctypes\n", id="ctypes"),
         pytest.param("import multiprocessing as mp\nmp.Process()\n", id="multiprocessing"),
     ],
