@@ -1060,19 +1060,46 @@ def _terminal_failure_sink_queue_names(resources: dict[str, Any]) -> set[str]:
     return names
 
 
+# Issue #59: `_QUEUE_NAME_TO_JOB` のうち、DLQ ではないもの(明示的に列挙する)。
+# 主の行列の最古のメッセージの Alarm(Issue #53)の対象。DLQ の全数の検査は緩めない。
+_NON_DLQ_ALARM_QUEUE_NAMES = frozenset({"evaluation-queue"})
+
+
 def test_every_terminal_dlq_in_the_template_has_an_entry() -> None:
     """全ての終端DLQ(redrive chainの終端。命名規約ではなく構造で特定する。
     Issue #349)が対応表にある。
 
     増減したら、ここが赤くなり `_QUEUE_NAME_TO_JOB` を更新する合図になる
     (test_every_lambda_function_in_the_template_has_an_entry と同型のガード)。
+    Issue #59: 対応表には DLQ ではないキュー名も入る。それは `_NON_DLQ_ALARM_QUEUE_NAMES` で
+    明示し、残り(= DLQ の行)が終端の DLQ の集合と完全に一致することを確かめる。
     """
     resources = _load_template_resources()
     stripped = _terminal_failure_sink_queue_names(resources)
 
     assert len(stripped) == 5  # #349: WatchlistTerminalFailure / BuyCandidateTerminalFailure /
     # HoldingsWatchlistTerminalFailure / AsyncInvokeFailure の4本 + #53: EvaluationTerminalFailure
-    assert stripped == set(incident_message._QUEUE_NAME_TO_JOB)
+    assert stripped == set(incident_message._QUEUE_NAME_TO_JOB) - _NON_DLQ_ALARM_QUEUE_NAMES
+
+
+def test_the_non_dlq_queue_names_are_real_queues_but_not_terminal_dlqs() -> None:
+    """Issue #59: 非 DLQ の一覧は、対応表にあり、template に実在するキューで、終端の DLQ ではない。
+
+    一覧へ DLQ の名前を入れて全数の検査を逃れることを防ぐ(DLQ の名前を入れると、
+    上のテストの差集合から DLQ が抜けて落ち、このテストでも落ちる)。
+    """
+    resources = _load_template_resources()
+    queue_names: set[str] = set()
+    for resource in resources.values():
+        if resource.get("Type") != "AWS::SQS::Queue":
+            continue
+        queue_name = resource["Properties"].get("QueueName")
+        if isinstance(queue_name, dict) and isinstance(queue_name.get("Fn::Sub"), str):
+            queue_names.add(queue_name["Fn::Sub"].removeprefix("${AWS::StackName}-"))
+
+    assert set(incident_message._QUEUE_NAME_TO_JOB) >= _NON_DLQ_ALARM_QUEUE_NAMES
+    assert queue_names >= _NON_DLQ_ALARM_QUEUE_NAMES
+    assert not (_NON_DLQ_ALARM_QUEUE_NAMES & _terminal_failure_sink_queue_names(resources))
 
 
 @pytest.mark.parametrize(

@@ -106,6 +106,8 @@ _ADDED_AFTER_1003_NAME_TO_JOB = {
 _ADDED_AFTER_1003_QUEUE_TO_JOB = {
     # Issue #53: 定点評価の終端の失敗の handler の真の DLQ
     "evaluation-terminal-failure-dlq": "EVALUATION",
+    # Issue #59: 定点評価の主の行列(最古のメッセージの Alarm の対象。DLQ ではない)
+    "evaluation-queue": "EVALUATION",
 }
 
 

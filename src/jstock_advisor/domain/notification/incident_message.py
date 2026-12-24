@@ -118,7 +118,8 @@ _INTERNAL_NAME_TO_JOB: dict[str, IncidentJob] = {
     "shareholder-benefit-registry": IncidentJob.SHAREHOLDER_BENEFIT_REGISTRY,
 }
 
-# Issue #349: SQS の DLQ(キュー名。スタック名の前置を除いたもの)→ 利用者向けの名称。
+# Issue #349: Alarm の対象の SQS キュー名(スタック名の前置を除いたもの)→ 利用者向けの名称。
+# 当初は DLQ の滞留の Alarm だけだった。Issue #59 で、DLQ ではない主の行列の Alarm の対象も足した。
 # `_INTERNAL_NAME_TO_JOB` とは別の対応表にする(全 Lambda 関数を網羅する既存の網羅性テスト
 # `test_every_lambda_function_in_the_template_has_an_entry` が完全一致検査のため、Lambda
 # 関数ではないキュー名をそこへ混ぜると赤くなる)。
@@ -129,6 +130,9 @@ _QUEUE_NAME_TO_JOB: dict[str, IncidentJob] = {
     "async-invoke-failure-dlq": IncidentJob.ASYNC_INVOKE_FAILURE,
     # Issue #53: 評価の終端の失敗の handler 自身が 3 回失敗したメッセージの行き先(真の DLQ)。
     "evaluation-terminal-failure-dlq": IncidentJob.EVALUATION,
+    # Issue #59: DLQ ではない。定点評価の fan-out の主の行列(Issue #53)で、最古のメッセージの
+    # 経過時間の Alarm の対象。対応表に無いと『その他の処理』へ落ちていた。
+    "evaluation-queue": IncidentJob.EVALUATION,
 }
 
 
