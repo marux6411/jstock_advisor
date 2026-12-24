@@ -20,6 +20,7 @@ from typing import Any
 
 from jstock_advisor.config.loader import load_config
 from jstock_advisor.domain.business_calendar import BusinessCalendar
+from jstock_advisor.lambda_handlers._review_execution_mode import reject_execution_mode
 from jstock_advisor.lambda_handlers.evaluation_handler import (
     EvaluationRunPartialFailureError,
     _build_time_budget,
@@ -35,6 +36,9 @@ logger.setLevel(logging.INFO)
 
 
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
+    # 親(evaluation_handler)と同じ: execution_mode / notification_mode の指定は黙殺せず拒否する
+    # (SQS の event は Records だけなので、通常は何もしない。#287)
+    reject_execution_mode(event, handler_name="evaluation_worker")
     now = dt.datetime.now(dt.UTC)
     config = load_config()
     calendar = BusinessCalendar.from_config(config.holiday_calendar)

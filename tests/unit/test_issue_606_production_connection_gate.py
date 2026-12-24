@@ -918,6 +918,13 @@ _KNOWN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
         "CLAUDECODE",
         "DYNAMODB_TABLE_PREFIX",
         "EDINET_API_KEY",
+        "EVALUATION_COMPLETED_COUNTER_SHARDS",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_EXECUTION_MODE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_MAX_PAIRS_PER_MESSAGE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_QUEUE_URL",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_STATE_TABLE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_TERMINAL_QUEUE_URL",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_PROVIDER_FAILURE_THRESHOLD",  # #53(定点評価の並列化。#128 の入口ではない)
         "EVALUATION_SCHEDULE_WRITE_ENABLED",  # #52(定点評価の予定の行。#128 の入口ではない)
         "EVALUATION_SELECTION_MODE",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GITHUB_APP_SECRET_ARN",
@@ -951,6 +958,12 @@ _KNOWN_TEMPLATE_PARAMETERS: frozenset[str] = frozenset(
         "DeployPrincipalArn",
         "EdinetApiKeySecretArn",
         "EdinetCredentialRotationVersion",
+        "EvaluationCompletedCounterShards",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EvaluationExecutionMode",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EvaluationFanoutMaxPairsPerMessage",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EvaluationProviderFailureThreshold",  # #53(定点評価の並列化。#128 の入口ではない)
+        # #53(定点評価の並列化。#128 の入口ではない)
+        "EvaluationWorkerReservedConcurrentExecutions",
         "EvaluationScheduleWriteEnabled",  # #52(定点評価の予定の行。#128 の入口ではない)
         "EvaluationSelectionMode",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GithubAppSecretArn",
@@ -987,6 +1000,13 @@ _KNOWN_TEMPLATE_ENVIRONMENT: frozenset[str] = frozenset(
         "DYNAMODB_TABLE_PREFIX",
         "EDINET_API_KEY",
         "EDINET_CREDENTIAL_ROTATION_VERSION",
+        "EVALUATION_COMPLETED_COUNTER_SHARDS",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_EXECUTION_MODE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_MAX_PAIRS_PER_MESSAGE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_QUEUE_URL",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_STATE_TABLE",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_FANOUT_TERMINAL_QUEUE_URL",  # #53(定点評価の並列化。#128 の入口ではない)
+        "EVALUATION_PROVIDER_FAILURE_THRESHOLD",  # #53(定点評価の並列化。#128 の入口ではない)
         "EVALUATION_SCHEDULE_WRITE_ENABLED",  # #52(定点評価の予定の行。#128 の入口ではない)
         "EVALUATION_SELECTION_MODE",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GITHUB_APP_SECRET_ARN",

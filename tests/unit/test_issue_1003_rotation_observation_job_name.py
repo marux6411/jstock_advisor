@@ -97,9 +97,24 @@ def test_t1_the_new_label_does_not_collide_with_an_existing_label() -> None:
 # =================================================================================================
 
 
+#: #1003 の後に、別の Issue が意図して足した行(既存の行は変えていない)。明示的に列挙する。
+_ADDED_AFTER_1003_NAME_TO_JOB = {
+    # Issue #53: 定点評価の worker・終端の失敗の handler(親と同じ EVALUATION)
+    "evaluation-worker": "EVALUATION",
+    "evaluation-terminal-failure-handler": "EVALUATION",
+}
+_ADDED_AFTER_1003_QUEUE_TO_JOB = {
+    # Issue #53: 定点評価の終端の失敗の handler の真の DLQ
+    "evaluation-terminal-failure-dlq": "EVALUATION",
+}
+
+
 def test_t2_only_the_rotation_observation_row_changes() -> None:
     now = {k: v.name for k, v in incident_message._INTERNAL_NAME_TO_JOB.items()}
-    assert set(now) == set(_BEFORE_NAME_TO_JOB)  # 行の増減なし
+    # #1003 での行の増減なし(後の Issue が足した行は、上の明示の一覧と完全に一致すること)
+    assert set(now) == set(_BEFORE_NAME_TO_JOB) | set(_ADDED_AFTER_1003_NAME_TO_JOB)
+    assert {k: now[k] for k in _ADDED_AFTER_1003_NAME_TO_JOB} == _ADDED_AFTER_1003_NAME_TO_JOB
+    now = {k: v for k, v in now.items() if k in _BEFORE_NAME_TO_JOB}
     changed = {k for k in now if now[k] != _BEFORE_NAME_TO_JOB[k]}
     assert changed == {"rotation-observation"}
     assert now["rotation-observation"] == "ROTATION_OBSERVATION"
@@ -111,6 +126,7 @@ def test_t2_the_queue_name_table_is_untouched() -> None:
         "buy-candidate-terminal-failure-dlq": "BUY_CANDIDATES",
         "holdings-watchlist-terminal-failure-dlq": "HOLDINGS_WATCHLIST",
         "async-invoke-failure-dlq": "ASYNC_INVOKE_FAILURE",
+        **_ADDED_AFTER_1003_QUEUE_TO_JOB,
     }
 
 

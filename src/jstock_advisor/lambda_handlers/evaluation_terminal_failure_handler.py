@@ -13,6 +13,7 @@ import logging
 from typing import Any
 
 from jstock_advisor.config.loader import load_config
+from jstock_advisor.lambda_handlers._review_execution_mode import reject_execution_mode
 from jstock_advisor.lambda_handlers.evaluation_handler import (
     EvaluationRunPartialFailureError,
     build_fanout_service,
@@ -23,6 +24,8 @@ logger.setLevel(logging.INFO)
 
 
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
+    # 親(evaluation_handler)と同じ: execution_mode / notification_mode の指定は拒否する(#287)
+    reject_execution_mode(event, handler_name="evaluation_terminal_failure")
     now = dt.datetime.now(dt.UTC)
     config = load_config()
     fanout = build_fanout_service(config, None, with_queue=False, with_schedule=False)
