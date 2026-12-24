@@ -64,6 +64,10 @@ class RunState:
     completed_baseline: int
     previous_run_id: str | None = None
     total_messages: int | None = None
+    #: 配った時点で期日が来ていた組・推奨の数(C1。終わらなかったメッセージの分も含む)。
+    #: None = 配り終えていない(dispatcher が途中で止まった)。
+    dispatched_due_pairs: int | None = None
+    dispatched_due_recommendations: int | None = None
     completed_messages: int = 0
     provider_failure_count: int = 0
     late_completed_messages: int = 0
@@ -107,8 +111,11 @@ class EvaluationFanoutStore(Protocol):
 
     def get_run(self, run_id: str) -> RunState | None: ...
 
-    def set_dispatched(self, run_id: str, total_messages: int) -> RunState | None:
-        """`DISPATCHING` のときだけ、配った数を書いて `RUNNING` にする。書いた後の値を返す。
+    def set_dispatched(
+        self, run_id: str, total_messages: int, *, due_pairs: int, due_recommendations: int
+    ) -> RunState | None:
+        """`DISPATCHING` のときだけ、配った数(と、配った時点で期日が来ていた組・推奨の数)を書いて
+        `RUNNING` にする。書いた後の値を返す。
 
         状態が `DISPATCHING` でなければ何も書かず None(F3: 戻り値で「終えた数」と比べる)。
         """
@@ -180,11 +187,19 @@ class LocalEvaluationFanoutStore:
     def get_run(self, run_id: str) -> RunState | None:
         return self.runs.get(run_id)
 
-    def set_dispatched(self, run_id: str, total_messages: int) -> RunState | None:
+    def set_dispatched(
+        self, run_id: str, total_messages: int, *, due_pairs: int, due_recommendations: int
+    ) -> RunState | None:
         run = self.runs.get(run_id)
         if run is None or run.status is not RunStatus.DISPATCHING:
             return None
-        run = replace(run, total_messages=total_messages, status=RunStatus.RUNNING)
+        run = replace(
+            run,
+            total_messages=total_messages,
+            dispatched_due_pairs=due_pairs,
+            dispatched_due_recommendations=due_recommendations,
+            status=RunStatus.RUNNING,
+        )
         self.runs[run_id] = run
         return run
 

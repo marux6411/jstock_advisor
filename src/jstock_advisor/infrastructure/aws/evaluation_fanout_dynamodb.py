@@ -94,6 +94,8 @@ def _plain(item: dict[str, Any]) -> dict[str, Any]:
 def _run_from_item(item: dict[str, Any]) -> RunState:
     raw = _plain(item)
     total = raw.get("total_messages")
+    due_pairs = raw.get("dispatched_due_pairs")
+    due_recommendations = raw.get("dispatched_due_recommendations")
     previous = raw.get("previous_run_id")
     return RunState(
         run_id=str(raw["run_id"]),
@@ -102,6 +104,10 @@ def _run_from_item(item: dict[str, Any]) -> RunState:
         completed_baseline=int(raw.get("completed_baseline", 0)),
         previous_run_id=str(previous) if previous else None,
         total_messages=int(total) if total is not None else None,
+        dispatched_due_pairs=int(due_pairs) if due_pairs is not None else None,
+        dispatched_due_recommendations=(
+            int(due_recommendations) if due_recommendations is not None else None
+        ),
         completed_messages=int(raw.get("completed_messages", 0)),
         provider_failure_count=int(raw.get("provider_failure_count", 0)),
         late_completed_messages=int(raw.get("late_completed_messages", 0)),
@@ -159,16 +165,25 @@ class DynamoEvaluationFanoutStore:
         item = response.get("Item")
         return _run_from_item(item) if item else None
 
-    def set_dispatched(self, run_id: str, total_messages: int) -> RunState | None:
+    def set_dispatched(
+        self, run_id: str, total_messages: int, *, due_pairs: int, due_recommendations: int
+    ) -> RunState | None:
         try:
             response = self._client.update_item(
                 TableName=self._table,
                 Key=self._key(run_id, _RUN_KEY),
-                UpdateExpression="SET #t = :n, #s = :running",
+                UpdateExpression="SET #t = :n, #p = :p, #r = :r, #s = :running",
                 ConditionExpression="#s = :dispatching",
-                ExpressionAttributeNames={"#t": "total_messages", "#s": "status"},
+                ExpressionAttributeNames={
+                    "#t": "total_messages",
+                    "#p": "dispatched_due_pairs",
+                    "#r": "dispatched_due_recommendations",
+                    "#s": "status",
+                },
                 ExpressionAttributeValues={
                     ":n": serialize(total_messages),
+                    ":p": serialize(due_pairs),
+                    ":r": serialize(due_recommendations),
                     ":running": serialize(RunStatus.RUNNING.value),
                     ":dispatching": serialize(RunStatus.DISPATCHING.value),
                 },

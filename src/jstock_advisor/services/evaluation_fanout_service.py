@@ -382,19 +382,37 @@ class EvaluationFanoutService:
         messages = build_messages(
             run_id, self._schedule.iter_pending(until), max_pairs=self._max_pairs
         )
+        # C1: 配る時点で期日が来ている組・推奨の数を数える(SERIAL の「開始の時点で期日が来ていた
+        # 未評価の組」と同じ意味)。失敗・見送り・行方不明のメッセージの組も pending に入る。
+        due_pairs, due_recommendations = self._count_due(messages, now)
         self._queue.send([message.to_body() for message in messages])
         logger.info(
-            "evaluation fanout dispatched: messages=%d pairs=%d completed_baseline=%d",
+            "evaluation fanout dispatched: messages=%d pairs=%d due_pairs=%d completed_baseline=%d",
             len(messages),
             sum(message.pair_count for message in messages),
+            due_pairs,
             state.completed_baseline,
         )
-        updated = self._store.set_dispatched(run_id, len(messages))
+        updated = self._store.set_dispatched(
+            run_id, len(messages), due_pairs=due_pairs, due_recommendations=due_recommendations
+        )
         finalized: FinalizeOutcome | None = None
         # F3: 全ての worker が「配った数」を書く前に終わっていたら、dispatcher が集計する。
         if updated is not None and updated.completed_messages == updated.total_messages:
             finalized = self._finalize(run_id, now, allowed=_FINALIZE_FROM_WORKER)
         return DispatchOutcome(run_id, True, len(messages), finalized)
+
+    def _count_due(self, messages: list[FanoutMessage], now: dt.datetime) -> tuple[int, int]:
+        if self._evaluation is None:
+            raise RuntimeError("dispatch needs the evaluation service")
+        pairs = recommendations = 0
+        for message in messages:
+            p, r = self._evaluation.count_due_pairs(
+                message.entries, now, calendar_horizon_days=self._calendar_horizon_days
+            )
+            pairs += p
+            recommendations += r
+        return pairs, recommendations
 
     # --- worker -----------------------------------------------------------------
 
@@ -644,8 +662,18 @@ def summarize(
     due_count = 開始の時の数の行 + 期日の来ていた未評価の組の和。already_evaluated_count =
     開始の時の数の行。backlog_remaining = pending_count − evaluated_count(今の式と同じ)。
     budget_exhausted は「その日に全部を処理しきれなかった」(予算・見送り・失敗・行方不明のどれか)。
+
+    C1(REVIEWER): pending は、配った時点で期日が来ていた組の数(`dispatched_due_pairs`)で数える。
+    失敗・見送り・行方不明のメッセージの組も入るので、backlog_remaining は終わらなかった分だけ増える
+    (SERIAL で予算が尽きた日と同じ)。配り終えていない run(None)は、結果の行の和に戻す。
+    worker が日付をまたいで期日の来た組を多く評価したときに負にならないよう、0 で止める。
     """
-    pending = sum(r.due_pairs for r in results)
+    if run.dispatched_due_pairs is not None:
+        pending = run.dispatched_due_pairs
+        pending_recommendations = run.dispatched_due_recommendations or 0
+    else:
+        pending = sum(r.due_pairs for r in results)
+        pending_recommendations = sum(r.recommendations for r in results)
     evaluated = sum(r.evaluated for r in results)
     failed = sum(
         1 for r in results if r.state in (MessageState.FAILED, MessageState.TERMINAL_FAILED)
@@ -660,14 +688,14 @@ def summarize(
         due_count=run.completed_baseline + pending,
         already_evaluated_count=run.completed_baseline,
         pending_count=pending,
-        pending_recommendation_count=sum(r.recommendations for r in results),
+        pending_recommendation_count=pending_recommendations,
         evaluated_count=evaluated,
         skipped_due_to_data_error_count=sum(r.skipped for r in results),
         business_evaluated_count=sum(r.business_evaluated for r in results),
         calendar_evaluated_count=sum(r.calendar_evaluated for r in results),
         business_skipped_count=sum(r.business_skipped for r in results),
         calendar_skipped_count=sum(r.calendar_skipped for r in results),
-        backlog_remaining=pending - evaluated,
+        backlog_remaining=max(pending - evaluated, 0),
         budget_exhausted=(
             budget or failed > 0 or deferred > 0 or lost > 0 or run.total_messages is None
         ),

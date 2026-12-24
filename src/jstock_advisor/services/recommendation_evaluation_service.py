@@ -323,6 +323,13 @@ class StockEvaluationEntry:
     calendar_horizons: tuple[int, ...] = ()
 
 
+def _pending_pair_count(pending: Sequence[_PendingWork]) -> int:
+    return sum(
+        len(work.business_horizons) + (1 if work.calendar_horizon is not None else 0)
+        for work in pending
+    )
+
+
 @dataclass(frozen=True)
 class StockEvaluationOutcome:
     """Issue #53: 1 銘柄の評価の結果(件数だけ)。"""
@@ -767,28 +774,17 @@ class RecommendationEvaluationService:
                 break
         return missing, budget_exhausted
 
-    def evaluate_stock_entries(
+    def _due_pending_work_for_entries(
         self,
-        stock_code: str,
         entries: Sequence[StockEvaluationEntry],
-        now: dt.datetime,
-        *,
+        today_jst: dt.date,
         calendar_horizon_days: int,
-        budget: TimeBudget | None = None,
-    ) -> StockEvaluationOutcome:
-        """Issue #53: 1 銘柄のメッセージの組を評価する(FANOUT の worker の入口)。
+    ) -> list[_PendingWork]:
+        """Issue #53: メッセージの組のうち、今日までに期日が来た組だけを残す(起点の古い順)。
 
-        * 評価してよいかの判定は、SERIAL の INDEXED と同じ計算で改めて行う
-          (`_due_business_horizons_at` と暦日の期日 ≦ 今日)。メッセージの組は候補にすぎない。
-        * 推奨は**起点の古い順**に評価する。run の単位の株価の cache は「最初の要求の起点から
-          今日まで」を 1 回で取るので、この銘柄の取得は 1 回、ベンチマークも 1 回で済む。
-        * 評価・保存・済みの印は SERIAL と同じ部品(`_evaluate_pending_work`)で行う。
-        * 株価の取得の失敗は `MarketDataFetchFailedError` で外へ出す(分類は呼び出し側)。
-        * `stock_code` は照合にだけ使う(推奨の銘柄と違えば、その推奨は評価せず missing に数える)。
+        判定は SERIAL の INDEXED と同じ計算(`_due_business_horizons_at` と暦日の期日 ≦ 今日)。
+        worker の評価と、dispatcher の「配った時点の期日の来た組の数」(C1)の両方が使う。
         """
-        require_timezone_aware(now)
-        started_at = time.monotonic()
-        today_jst = evaluation_date_jst(now)
         pending: list[_PendingWork] = []
         for entry in entries:
             business: list[tuple[int, dt.date]] = []
@@ -814,10 +810,50 @@ class RecommendationEvaluationService:
                     )
                 )
         pending.sort(key=lambda work: (work.recommended_at, work.recommendation_id))
-        due_pairs = sum(
-            len(work.business_horizons) + (1 if work.calendar_horizon is not None else 0)
-            for work in pending
+        return pending
+
+    def count_due_pairs(
+        self,
+        entries: Sequence[StockEvaluationEntry],
+        now: dt.datetime,
+        *,
+        calendar_horizon_days: int,
+    ) -> tuple[int, int]:
+        """Issue #53: 期日の来た組の数と推奨の数を返す(株価を取得しない・何も書かない)。
+
+        dispatcher が配る時点で数え、run の pending_count の元にする(SERIAL の「開始の時点で
+        期日が来ていた未評価の組の数」と同じ意味。終わらなかったメッセージの組も含めるため)。
+        """
+        require_timezone_aware(now)
+        pending = self._due_pending_work_for_entries(
+            entries, evaluation_date_jst(now), calendar_horizon_days
         )
+        return _pending_pair_count(pending), len(pending)
+
+    def evaluate_stock_entries(
+        self,
+        stock_code: str,
+        entries: Sequence[StockEvaluationEntry],
+        now: dt.datetime,
+        *,
+        calendar_horizon_days: int,
+        budget: TimeBudget | None = None,
+    ) -> StockEvaluationOutcome:
+        """Issue #53: 1 銘柄のメッセージの組を評価する(FANOUT の worker の入口)。
+
+        * 評価してよいかの判定は、SERIAL の INDEXED と同じ計算で改めて行う
+          (`_due_business_horizons_at` と暦日の期日 ≦ 今日)。メッセージの組は候補にすぎない。
+        * 推奨は**起点の古い順**に評価する。run の単位の株価の cache は「最初の要求の起点から
+          今日まで」を 1 回で取るので、この銘柄の取得は 1 回、ベンチマークも 1 回で済む。
+        * 評価・保存・済みの印は SERIAL と同じ部品(`_evaluate_pending_work`)で行う。
+        * 株価の取得の失敗は `MarketDataFetchFailedError` で外へ出す(分類は呼び出し側)。
+        * `stock_code` は照合にだけ使う(推奨の銘柄と違えば、その推奨は評価せず missing に数える)。
+        """
+        require_timezone_aware(now)
+        started_at = time.monotonic()
+        today_jst = evaluation_date_jst(now)
+        pending = self._due_pending_work_for_entries(entries, today_jst, calendar_horizon_days)
+        due_pairs = _pending_pair_count(pending)
 
         market_data = RunScopedMarketDataCache(self._market_data, upper_bound=today_jst)
         acc = _RunAccumulator()

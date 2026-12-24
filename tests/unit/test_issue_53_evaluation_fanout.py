@@ -71,15 +71,22 @@ from jstock_advisor.interfaces.provider_errors import (
     ProviderDataError,
     ProviderFailureCategory,
 )
-from jstock_advisor.lambda_handlers import evaluation_handler
+from jstock_advisor.lambda_handlers import (
+    evaluation_handler,
+    evaluation_terminal_failure_handler,
+    evaluation_worker_handler,
+)
 from jstock_advisor.services import evaluation_fanout_service as fanout_module
 from jstock_advisor.services.evaluation_fanout_service import (
     EXECUTION_MODE_ENV,
     PERSISTENT_FAILURE_REMINDER_INTERVAL,
+    DispatchOutcome,
     EvaluationFanoutService,
     FanoutMessage,
+    FinalizeOutcome,
     InvalidFanoutMessageError,
     RetryableProviderFailureError,
+    WorkerOutcome,
     build_messages,
     parse_message,
     run_id_for,
@@ -1042,10 +1049,14 @@ def test_the_dynamodb_store_keeps_the_same_contract() -> None:
     assert store.create_run(state) is True
     assert store.create_run(state) is False
     assert store.add_completed("2026-12-23", evaluated=1) is not None  # 配った数を書く前
-    updated = store.set_dispatched("2026-12-23", 2)
+    updated = store.set_dispatched("2026-12-23", 2, due_pairs=5, due_recommendations=3)
     assert updated is not None and updated.completed_messages == 1
     assert updated.status is RunStatus.RUNNING
-    assert store.set_dispatched("2026-12-23", 2) is None  # 2 回目は書かない
+    assert (updated.dispatched_due_pairs, updated.dispatched_due_recommendations) == (5, 3)
+    again = store.set_dispatched("2026-12-23", 2, due_pairs=9, due_recommendations=9)
+    assert again is None  # 2 回目は書かない
+    reread = store.get_run("2026-12-23")
+    assert reread is not None and reread.dispatched_due_pairs == 5
 
     result = MessageResult("m1", MessageState.DONE, evaluated=3, due_pairs=3)
     assert store.put_result("2026-12-23", result) is True
@@ -1262,3 +1273,316 @@ def test_template_alarms_exist() -> None:
         assert resources[name]["Properties"]["AlarmActions"] == [
             {"Fn::Ref": "IncidentNotificationTopic"}
         ]
+
+
+# =============================================================================
+# C. REVIEWER の条件(#53 issuecomment-8029613930)
+# =============================================================================
+
+_PENDING_NAMES = (
+    "due_count",
+    "already_evaluated_count",
+    "pending_count",
+    "pending_recommendation_count",
+)
+
+
+def _assert_backlog_keeps_unfinished_pairs(summary: Any, serial_summary: Any) -> None:
+    """C1: 終わらなかったメッセージの組も pending に入り、backlog_remaining が増える。"""
+    for name in _PENDING_NAMES:
+        assert getattr(summary, name) == getattr(serial_summary, name), name
+    assert summary.pending_count > 0
+    assert summary.backlog_remaining == summary.pending_count - summary.evaluated_count
+    assert summary.budget_exhausted is True
+
+
+def test_c1_a_day_when_every_message_failed_keeps_all_pairs_in_the_backlog(
+    config: AppConfig, calendar: BusinessCalendar, _no_side_effects: dict[str, list[Any]]
+) -> None:
+    _serial_env, serial = _serial(config, calendar)
+    error = _provider_error(retryable=False)
+    env = _Env(
+        config,
+        calendar,
+        market_data=_FailingMarketData({_STOCK_A: error, _STOCK_B: error, _STOCK_C: error}),
+    )
+    env.fanout.dispatch(_NOW)
+    outcomes = env.drain()
+
+    assert {o.state for o in outcomes} == {MessageState.FAILED}
+    summary = _audit(_no_side_effects)
+    _assert_backlog_keeps_unfinished_pairs(summary, serial.summary)
+    assert summary.evaluated_count == 0
+    assert summary.backlog_remaining == serial.summary.pending_count
+    assert summary.failed_message_count == 3
+
+
+def test_c1_a_breaker_day_keeps_the_deferred_pairs_in_the_backlog(
+    config: AppConfig, calendar: BusinessCalendar, _no_side_effects: dict[str, list[Any]]
+) -> None:
+    _serial_env, serial = _serial(config, calendar)
+    error = _provider_error(retryable=True)
+    env = _Env(
+        config,
+        calendar,
+        market_data=_FailingMarketData({_STOCK_B: error, _STOCK_A: error}),
+        threshold=2,
+    )
+    env.fanout.dispatch(_NOW)
+    bodies = {parse_message(b).stock_code: b for b in env.queue.sent}
+    for stock in (_STOCK_B, _STOCK_A):
+        with pytest.raises(RetryableProviderFailureError):
+            env.fanout.process_message(bodies[stock], _NOW, TimeBudget())
+    deferred = env.fanout.process_message(bodies[_STOCK_C], _NOW, TimeBudget())
+    for stock in (_STOCK_B, _STOCK_A):
+        env.fanout.record_terminal_failure(bodies[stock], _NOW)
+
+    assert deferred.state is MessageState.DEFERRED
+    summary = _audit(_no_side_effects)
+    _assert_backlog_keeps_unfinished_pairs(summary, serial.summary)
+    assert summary.evaluated_count == 0
+    assert summary.backlog_remaining == serial.summary.pending_count
+    assert (summary.failed_message_count, summary.deferred_message_count) == (2, 1)
+
+
+def test_c1_a_day_with_a_lost_message_keeps_its_pairs_in_the_backlog(
+    config: AppConfig, calendar: BusinessCalendar, _no_side_effects: dict[str, list[Any]]
+) -> None:
+    _serial_env, serial = _serial(config, calendar)
+    env = _Env(config, calendar)
+    env.fanout.dispatch(_NOW)
+    lost = parse_message(env.queue.sent.pop())  # 1 通が行方不明
+    lost_pairs, _ = env.service.count_due_pairs(
+        lost.entries, _NOW, calendar_horizon_days=config.review_improvement.evaluation_horizon_days
+    )
+    env.drain()
+
+    assert env.fanout.rescue(_NOW + dt.timedelta(hours=1)) is not None
+    summary = _audit(_no_side_effects)
+    _assert_backlog_keeps_unfinished_pairs(summary, serial.summary)
+    assert summary.evaluated_count > 0  # 他の 2 通は評価した
+    assert lost_pairs > 0
+    assert summary.backlog_remaining == lost_pairs
+    assert summary.failed_message_count == 1
+
+
+def test_c3_f6_due_and_already_evaluated_count_the_counter_row(
+    config: AppConfig, calendar: BusinessCalendar, _no_side_effects: dict[str, list[Any]]
+) -> None:
+    """数の行が 0 でない fixture で、due_count = 開始の時の数の行 + 期日の来た組。"""
+    serial_env = _Env(config, calendar)
+    serial_env.schedule.set_completed_count(7, _NOW)
+    serial = serial_env.service.run_due_evaluations_single_pass(
+        _NOW, calendar_horizon_days=config.review_improvement.evaluation_horizon_days
+    )
+    env = _Env(config, calendar)
+    env.schedule.set_completed_count(7, _NOW)
+    env.fanout.dispatch(_NOW)
+    env.drain()
+
+    summary = _audit(_no_side_effects)
+    assert summary.already_evaluated_count == serial.summary.already_evaluated_count == 7
+    assert summary.pending_count == serial.summary.pending_count > 0
+    assert summary.due_count == serial.summary.due_count == 7 + summary.pending_count
+    assert summary.backlog_remaining == serial.summary.backlog_remaining == 0
+
+
+# --- C2. handler の単位 ---------------------------------------------------------
+
+
+class _FakeFanout:
+    def __init__(self, *, finalized: FinalizeOutcome | None = None) -> None:
+        self.finalized = finalized
+        self.calls: list[str] = []
+
+    def rescue(self, now: dt.datetime) -> FinalizeOutcome | None:
+        self.calls.append("rescue")
+        return self.finalized
+
+    def dispatch(self, now: dt.datetime) -> DispatchOutcome:
+        self.calls.append("dispatch")
+        return DispatchOutcome("2026-12-23", True, 3, self.finalized)
+
+    def process_message(self, body: str, now: dt.datetime, budget: Any) -> WorkerOutcome:
+        self.calls.append("process")
+        return WorkerOutcome(MessageState.DONE, True, self.finalized)
+
+    def record_terminal_failure(self, body: str, now: dt.datetime) -> WorkerOutcome:
+        self.calls.append("terminal")
+        return WorkerOutcome(MessageState.TERMINAL_FAILED, True, self.finalized)
+
+
+def _finalized(unexpected: int) -> FinalizeOutcome:
+    return FinalizeOutcome(
+        summary=None,
+        audit_persisted=True,
+        unexpected_failure_count=unexpected,
+        notified_partial=False,
+    )  # type: ignore[arg-type]
+
+
+class _NoSerialService:
+    """SERIAL の評価が走ったら失敗させる(handler の分岐の確認用)。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def run_due_evaluations_single_pass(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("SERIAL evaluation must not run")
+
+
+def _patch_handler(
+    monkeypatch: pytest.MonkeyPatch, module: Any, config: AppConfig, fake: _FakeFanout
+) -> list[dict[str, Any]]:
+    built: list[dict[str, Any]] = []
+
+    def _build(cfg: Any, service: Any, **kwargs: Any) -> _FakeFanout:
+        built.append({"service": service, **kwargs})
+        return fake
+
+    monkeypatch.setattr(module, "load_config", lambda: config)
+    monkeypatch.setattr(module, "build_fanout_service", _build)
+    if hasattr(module, "build_real_provider_bundle"):
+        monkeypatch.setattr(
+            module,
+            "build_real_provider_bundle",
+            lambda now, cfg: type("P", (), {"market_data": None})(),
+        )
+    if hasattr(module, "RecommendationEvaluationService"):
+        monkeypatch.setattr(module, "RecommendationEvaluationService", _NoSerialService)
+    return built
+
+
+def test_c2_h3_the_rescue_event_runs_only_the_rescue_even_in_serial(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig
+) -> None:
+    monkeypatch.delenv(EXECUTION_MODE_ENV, raising=False)  # 既定の SERIAL
+    fake = _FakeFanout()
+    built = _patch_handler(monkeypatch, evaluation_handler, config, fake)
+
+    def _no_providers(now: Any, cfg: Any) -> Any:
+        raise AssertionError("the rescue must not build the market data providers")
+
+    monkeypatch.setattr(evaluation_handler, "build_real_provider_bundle", _no_providers)
+    result = evaluation_handler.handler(
+        {evaluation_handler.RESCUE_EVENT_KEY: evaluation_handler.RESCUE_EVENT_VALUE}, None
+    )
+
+    assert fake.calls == ["rescue"]
+    assert built == [{"service": None, "with_queue": True, "with_schedule": False}]
+    assert result == {"execution_mode": "FANOUT", "rescue_finalized": False}
+
+
+def test_c2_h2_fanout_with_indexed_dispatches_instead_of_serial(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig
+) -> None:
+    monkeypatch.setenv(EXECUTION_MODE_ENV, "FANOUT")
+    monkeypatch.setenv(SELECTION_MODE_ENV, "INDEXED")
+    fake = _FakeFanout()
+    built = _patch_handler(monkeypatch, evaluation_handler, config, fake)
+
+    result = evaluation_handler.handler({}, None)
+
+    assert fake.calls == ["dispatch"]
+    assert [(b["with_queue"], b["with_schedule"]) for b in built] == [(True, True)]
+    assert isinstance(built[0]["service"], _NoSerialService)
+    assert result["execution_mode"] == "FANOUT"
+    assert result["dispatched"] is True
+
+
+@pytest.mark.parametrize(("unexpected", "raises"), [(0, False), (2, True)])
+def test_c2_h4_the_rescue_handler_raises_on_unexpected_failures(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig, unexpected: int, raises: bool
+) -> None:
+    fake = _FakeFanout(finalized=_finalized(unexpected))
+    _patch_handler(monkeypatch, evaluation_handler, config, fake)
+    event = {evaluation_handler.RESCUE_EVENT_KEY: evaluation_handler.RESCUE_EVENT_VALUE}
+
+    if raises:
+        with pytest.raises(evaluation_handler.EvaluationRunPartialFailureError):
+            evaluation_handler.handler(event, None)
+    else:
+        assert evaluation_handler.handler(event, None)["rescue_finalized"] is True
+    assert fake.calls == ["rescue"]
+
+
+@pytest.mark.parametrize(("unexpected", "raises"), [(0, False), (2, True)])
+def test_c2_h1_the_worker_handler_raises_on_unexpected_failures(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig, unexpected: int, raises: bool
+) -> None:
+    fake = _FakeFanout(finalized=_finalized(unexpected))
+    _patch_handler(monkeypatch, evaluation_worker_handler, config, fake)
+    event = {"Records": [{"body": "{}"}]}
+
+    if raises:
+        with pytest.raises(evaluation_handler.EvaluationRunPartialFailureError):
+            evaluation_worker_handler.handler(event, None)
+    else:
+        assert evaluation_worker_handler.handler(event, None) == {"processed": 1}
+    assert fake.calls == ["process"]
+
+
+@pytest.mark.parametrize(("unexpected", "raises"), [(0, False), (2, True)])
+def test_c2_the_terminal_failure_handler_raises_on_unexpected_failures(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig, unexpected: int, raises: bool
+) -> None:
+    fake = _FakeFanout(finalized=_finalized(unexpected))
+    _patch_handler(monkeypatch, evaluation_terminal_failure_handler, config, fake)
+    event = {"Records": [{"body": "{}"}]}
+
+    if raises:
+        with pytest.raises(evaluation_handler.EvaluationRunPartialFailureError):
+            evaluation_terminal_failure_handler.handler(event, None)
+    else:
+        assert evaluation_terminal_failure_handler.handler(event, None) == {"recorded": 1}
+    assert fake.calls == ["terminal"]
+
+
+# --- C3. template の IAM ------------------------------------------------------------
+
+_STATE_TABLE_ACTIONS = {
+    "dynamodb:GetItem",
+    "dynamodb:PutItem",
+    "dynamodb:UpdateItem",
+    "dynamodb:Query",
+}
+
+
+def _statements_of(function: str) -> list[dict[str, Any]]:
+    return [
+        statement
+        for policy in _template()["Resources"][function]["Properties"]["Policies"]
+        if isinstance(policy, dict)
+        for statement in policy.get("Statement", [])
+    ]
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "EvaluationFunction",
+        "EvaluationWorkerFunction",
+        "EvaluationTerminalFailureHandlerFunction",
+    ],
+)
+def test_c3_t3_state_table_actions_are_exactly_fixed(function: str) -> None:
+    """状態の表への Action の集合を、3 つの関数とも完全一致で固定する(#52 の O1 と同じ形)。"""
+    on_table = [
+        s for s in _statements_of(function) if "EvaluationFanoutStateTable" in json.dumps(s)
+    ]
+    assert [s["Sid"] for s in on_table] == ["EvaluationFanoutState"]
+    [statement] = on_table
+    actions = statement["Action"]
+    assert set(actions if isinstance(actions, list) else [actions]) == _STATE_TABLE_ACTIONS
+    assert statement["Resource"] == [{"Fn::GetAtt": "EvaluationFanoutStateTable.Arn"}]
+
+
+def test_c3_t6_queue_depth_reads_both_queues_only() -> None:
+    [depth] = [
+        s for s in _statements_of("EvaluationFunction") if s["Sid"] == "ReadEvaluationQueueDepth"
+    ]
+    assert depth["Action"] == "sqs:GetQueueAttributes"
+    assert depth["Resource"] == [
+        {"Fn::GetAtt": "EvaluationQueue.Arn"},
+        {"Fn::GetAtt": "EvaluationTerminalFailureQueue.Arn"},
+    ]

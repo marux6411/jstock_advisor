@@ -6811,6 +6811,11 @@ previous_run_late_evaluated_count   前の run が集計された後に終えた
 ```
 
 due_count / already_evaluated_count / pending_count / evaluated_count / backlog_remaining の意味は SERIAL と同じ。
+pending_count は、dispatcher が配った時点で期日が来ていた組の数である(worker と同じ計算で数え、run の行に
+dispatched_due_pairs として書く)。失敗・見送り・行方不明のメッセージの組も含むので、backlog_remaining は
+終わらなかった分だけ増える(SERIAL で予算が尽きた日と同じ。取得先の障害の日に 0 に見えない)。
+worker が日付をまたいで、配った時点より多くの組を評価したときは、backlog_remaining を 0 で止める。
+配り終えていない run(dispatched_due_pairs が無い)は、結果の行の組の和で数える(budget_exhausted = true)。
 budget_exhausted は「その日に全部を処理しきれなかった」(予算・見送り・失敗・行方不明・配り終えていない run のどれか)。
 
 ### 46.4 遮断器と、失敗の扱い
