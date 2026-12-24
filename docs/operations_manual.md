@@ -3035,8 +3035,13 @@ USER決定により先行接続済み)
   jstock-advisor-buy-candidate-terminal-failure-dlq
   jstock-advisor-holdings-watchlist-terminal-failure-dlq
 
+#53 を含む反映の後に存在するキュー(EvaluationExecutionMode = SERIAL〔既定〕の間はメッセージが入らない。dormant。
+Alarm は監視漏れ防止のため先に接続する。46 節)
+  jstock-advisor-evaluation-terminal-failure-dlq    定点評価の終端の失敗の handler 自体が 3 回失敗したメッセージ
+
 参考(DLQ ではない。作業用のキュー。滞留は通常の処理中の値であり、DLQ の滞留と混同しない)
   jstock-advisor-watchlist-screening / jstock-advisor-watchlist-terminal-failure
+  jstock-advisor-evaluation-queue / jstock-advisor-evaluation-terminal-failure(#53。FANOUT の間だけ使う)
 ```
 
 ### 24.3 確認の方法(read-only)
@@ -6698,7 +6703,8 @@ evaluation schedule shadow comparison failed                   EvaluationFunctio
 - 外した期間の予定の行は未評価のまま残るが、INDEXED は設定に無い期間を評価せず、数にも入れない(消さなくてよい)。
 - 休業日の設定(`holiday_calendar`)を変えた場合は、数え直しは要らない。予定の行の期日は「候補を選ぶため」にだけ使い、
   評価してよいかは毎回、従来と同じ計算で判定する(期日の前後のずれは、Query の 14 日の先読みで吸収する)。
-- 数の行の並行の更新の衝突(評価の並列化)は #53 で扱う。#52 の範囲では、定点評価は 1 つずつ実行される。
+- 数の行の並行の更新の衝突(評価の並列化)は #53 で扱う(46 節。数の行を 64 に分ける)。
+  #52 の範囲では、定点評価は 1 つずつ実行される。
 
 ### 45.6 INDEXED の間に予定の行が欠けたときの検知と補い(Issue #52 F1)
 
@@ -6731,3 +6737,122 @@ log group へ同じ filter を足す変更を、別の PR・ChangeSet で入れ�
 
 ★ この Alarm を足したことで、template の CloudWatch Alarm は 23 本になる(2026-12-23 時点。22 → 23)。
   23〜24 節・27.3.2 節の「合計 19 本」は 2026-10-11 時点の記述で、本節では書き換えない。
+
+## 46. 定点評価の並列化(SERIAL / FANOUT)の切替・救済・遮断器(Issue #53、2026-12-24追加)
+
+定点評価(平日 18:00 の EvaluationFunction)を、1 本の Lambda で順に評価する方式(SERIAL)から、
+**期日の来た組を銘柄ごとのメッセージに分けて行列へ配り、worker の Lambda が並列に評価する方式(FANOUT)**へ
+切り替えられるようにした。**既定は SERIAL**(従来の挙動のまま)。FANOUT へ切り替えるのは**別の Human Gate**である。
+
+### 46.1 何が変わるか(FANOUT にした場合)
+
+```
+EvaluationFunction(dispatcher)  その日の run の行を作り、予定の行(#52 の INDEXED)を Query して、銘柄ごとに
+                                1 メッセージ(組が 3000 を超える銘柄は推奨の単位で分ける)を EvaluationQueue へ送る。
+                                送る順は「その銘柄の最も古い期日」の順(行列は順を保証しないので「なるべく古い順」)
+EvaluationWorkerFunction        1 メッセージ = 1 銘柄を評価する(評価の部品は SERIAL と同じ)。同時に 4 本まで
+                                (予約の同時実行数 = 取得先へ同時に問い合わせる本数の上限)
+EvaluationTerminalFailureHandlerFunction
+                                主の行列で 3 回失敗したメッセージを「終端の失敗」として記録する(組は未評価のまま翌日へ)
+集計                            終えた数 == 配った数になった 1 本(dispatcher か worker)が、run summary・監査の記録・
+                                異常の知らせを 1 回だけ作る
+救済                            EvaluationFunction を 19〜23 時(JST)の毎時に起動し、集計されないまま残った run を、
+                                行列が 1 分あけた 2 回とも空のときだけ集計する。翌日の dispatcher は、前日の run が
+                                未集計なら、行列が空でなくても集計してから配る(finalized_with_inflight = true)
+```
+
+```
+行列     EvaluationQueue(VisibilityTimeout 1800 = worker の Timeout 300 の 6 倍・3 回で次へ)
+         → EvaluationTerminalFailureQueue(3 回で次へ)→ EvaluationTerminalFailureDLQ(真の DLQ。自動では消費しない)
+状態の表  EvaluationFanoutStateTable(run の行・メッセージの結果の行・遮断器の印・最新の run・銘柄ごとの失敗の状態。
+         銘柄コードはそのまま持たない〔hash〕。TTL で消える: run 35 日・失敗の状態 90 日。保護の対象外〔#137 の TEMPORARY〕)
+数の行    #52 の数の行を 64 に分ける(EvaluationCompletedCounterShards。並列の worker の transaction の衝突を減らす)。
+         読む時は元の 1 行と 64 行を全部足すので、値を変えても数は変わらない(数え直しは要らない)
+```
+
+SAM Parameter(すべて既定のまま deploy してよい。FANOUT へ切り替える時に変えるのは EvaluationExecutionMode だけ):
+
+```
+EvaluationExecutionMode                       SERIAL(既定)/ FANOUT。FANOUT は EvaluationSelectionMode = INDEXED の
+                                              時だけ有効(それ以外は SERIAL で動き、ログに WARNING
+                                              「FANOUT requires INDEXED selection; running SERIAL instead」)
+EvaluationWorkerReservedConcurrentExecutions  4
+EvaluationFanoutMaxPairsPerMessage            3000
+EvaluationProviderFailureThreshold            10(遮断器の閾値。46.4)
+EvaluationCompletedCounterShards              64(1 / 2 / 4 / … / 64)
+```
+
+### 46.2 切替の順序(各段が別の Human Gate)
+
+```
+段 0  前提: #52 の 45 節の段 5(INDEXED)まで終わっていること
+段 1  deploy(行列・状態の表・worker・救済の schedule・Alarm を追加。EvaluationExecutionMode = SERIAL のまま)
+        確認: 日次評価の挙動が変わっていない(evaluation_handler done: の件数が従来と連続している)
+        救済の schedule は SERIAL でも動くが、最新の run が無いので状態の表の GetItem 1 回だけで終わる
+段 2  FANOUT にする(EvaluationExecutionMode = FANOUT)
+        確認(初日): ログに「evaluation fanout dispatched: messages=… pairs=…」と、19 時台までに
+        「evaluation fanout finalized: …」が 1 回だけ出る。監査記録(run summary)の execution_mode = FANOUT
+```
+
+**戻し方。** `EvaluationExecutionMode = SERIAL` に戻せば、次の 18:00 から 1 本の Lambda に戻る。戻した時点で行列に
+残っていたメッセージは、そのまま worker が処理する(評価・済みの印は冪等なので二重には数えない)。未集計の run は
+救済の schedule が集計する(SERIAL でも動く)。**行列のメッセージを消す(purge)操作はしない**(権限も持たせていない)。
+
+### 46.3 run summary に足した項目(FANOUT の日だけ意味を持つ。SERIAL では既定値)
+
+```
+execution_mode                      SERIAL / FANOUT
+failed_message_count                評価できなかったメッセージ(再試行できない失敗・終端の失敗・行方不明)
+deferred_message_count              遮断器で見送ったメッセージ
+persistent_failed_message_count     2 日以上続けて失敗している銘柄のメッセージ
+recovered_message_count             前の日まで失敗していて、この日に評価できた銘柄のメッセージ
+finalized_with_inflight             行列が空でないまま集計した(翌日の dispatcher が集計した)
+previous_run_late_evaluated_count   前の run が集計された後に終えたメッセージが評価した組の数
+```
+
+due_count / already_evaluated_count / pending_count / evaluated_count / backlog_remaining の意味は SERIAL と同じ。
+budget_exhausted は「その日に全部を処理しきれなかった」(予算・見送り・失敗・行方不明・配り終えていない run のどれか)。
+
+### 46.4 遮断器と、失敗の扱い
+
+```
+再試行できる取得の失敗(429・403・5xx・timeout など。F-40 の分類)
+    worker は例外で返し、SQS の再試行に任せる(3 回で終端の失敗へ)。遮断器には 1 メッセージ 1 回だけ数える。
+    数が EvaluationProviderFailureThreshold に達したら、残りのメッセージは取得をせずに「見送り」で終える
+    (取得先へ問い合わせ続けない)。見送った組は未評価のまま残り、翌日に再び試す
+再試行できない取得の失敗
+    その銘柄のメッセージだけを「失敗」で終える(他の銘柄は止めない)。銘柄ごとに続いた日数を数える
+    (同じ日の重複は数えない。評価できた日に 0 へ戻す)
+推奨 1 件の想定外の例外
+    件数に残し、集計の後に例外を出す(Errors の Alarm。SERIAL と同じ #26 の扱い)
+```
+
+異常の知らせ(HANDLED_FAILURE。reason_code = `EVALUATION_FANOUT_PARTIAL_DEFERRED`)は **1 日 1 通まで**で、
+次のどれかがある日だけ出す: 新しい失敗(続いた日数 1)/ 続く失敗の 5 日ごとの催促 / 遮断器の見送り / 終端の失敗 /
+行方不明のメッセージ / 行列が空でないまま集計した / 配り終えていない run。**続く失敗だけの日は出さない**
+(run summary の persistent_failed_message_count と、ログの WARNING に残る)。知らせには銘柄名・銘柄コードを載せない。
+★ 知らせの内容の文(「一部の銘柄の評価ができなかったため、翌日に自動でやり直します」)は暫定である(deploy の前に USER が確認する)。
+
+### 46.5 Alarm(すべて IncidentNotificationTopic へ)
+
+```
+EvaluationWorkerFunctionErrorsAlarm                  worker の Errors >= 1 / 15 分(取得先の障害で SQS の再試行に任せた時も鳴る)
+EvaluationTerminalFailureHandlerFunctionErrorsAlarm  終端の失敗の handler の Errors >= 1 / 15 分
+EvaluationTerminalFailureDLQMessagesAlarm            真の DLQ にメッセージが見える(24 節と同じ即時検知)
+EvaluationQueueOldestMessageAlarm                    主の行列の最古のメッセージが 3 時間を超えた(★ 閾値は暫定。反映の後の観測で決め直す)
+```
+
+★ worker・終端の失敗の handler の log group は、一度起動されるまで作られない。**この 2 つの log group へ metric filter を
+足さない**(45.6 節と同じ理由で ChangeSet の EXECUTE が失敗する)。上の Errors の Alarm は AWS/Lambda の metric なので、
+log group が無くても作れる。
+
+### 46.6 見るもの(read-only。27.3 節と同じ観測用 role)
+
+| 疑うこと | 見るもの |
+|---|---|
+| 配った・集計した | ログの `evaluation fanout dispatched:` と `evaluation fanout finalized:`(1 日 1 回ずつ) |
+| 片付けが進まない | SQS の `ApproximateNumberOfMessagesVisible` / `ApproximateAgeOfOldestMessage`(主の行列)、救済のログ `queue not empty; waiting` |
+| 取得先の障害 | worker の Errors と、ログの `retryable provider failure; leaving to SQS retry`(例外の型名だけ) |
+| 続く失敗 | ログの `non-retryable provider failure; message failed … consecutive_failed_days=` と run summary の persistent_failed_message_count |
+
+ログには銘柄コード・推奨の識別子を出さない(件数と例外の型名だけ)。

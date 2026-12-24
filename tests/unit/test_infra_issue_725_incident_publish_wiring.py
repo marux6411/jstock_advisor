@@ -46,6 +46,9 @@ _TARGETS: dict[str, str] = {
     "EvaluationFunction": "AllowEvaluationPublish",
     # Issue #670(HF-5): 売買一時停止の設定の取得失敗の通知(LINE webhook)。意図して追加
     "LineWebhookFunction": "AllowLineWebhookPublish",
+    # Issue #53: 定点評価の fan-out の集計を行う 2 関数(意図して追加)
+    "EvaluationWorkerFunction": "AllowEvaluationWorkerPublish",
+    "EvaluationTerminalFailureHandlerFunction": "AllowEvaluationTerminalFailureHandlerPublish",
 }
 _RECONCILER = "WatchlistBatchReconcilerFunction"
 # 対象外の5関数(publish_incident_envelope()を経由しない。grepで確認。LINE webhookは
@@ -101,8 +104,9 @@ def test_t1_target_function_has_the_topic_arn_env(name: str) -> None:
 
 
 def test_t1_all_nine_targets_are_covered() -> None:
-    assert len(_TARGETS) == 9
-    assert len(set(_TARGETS.values())) == 9
+    # #53: 9 + 定点評価の worker・終端の失敗の handler
+    assert len(_TARGETS) == 11
+    assert len(set(_TARGETS.values())) == 11
 
 
 # --- T2 -------------------------------------------------------------------------
@@ -137,8 +141,11 @@ def test_t3_topic_policy_has_eleven_statements_with_unique_sids() -> None:
         "AllowWatchlistTerminalFailureHandlerPublish",
         "AllowEvaluationPublish",
         "AllowLineWebhookPublish",
+        # Issue #53(意図して追加・末尾)
+        "AllowEvaluationWorkerPublish",
+        "AllowEvaluationTerminalFailureHandlerPublish",
     ]
-    assert len(set(sids)) == len(sids) == 11  # Sidの重複はEXECUTE時に失敗する(#557)
+    assert len(set(sids)) == len(sids) == 13  # Sidの重複はEXECUTE時に失敗する(#557)
 
 
 @pytest.mark.parametrize(("name", "sid"), list(_TARGETS.items()))
@@ -157,7 +164,7 @@ def test_t3_principals_map_one_to_one_to_the_nine_roles() -> None:
     new = [s for s in _topic_policy_statements() if s["Sid"] in _TARGETS.values()]
     principals = sorted(s["Principal"]["AWS"]["Fn::GetAtt"] for s in new)
     assert principals == sorted(f"{name}Role.Arn" for name in _TARGETS)
-    assert len(set(principals)) == 9
+    assert len(set(principals)) == 11  # #53: 9 + 定点評価の worker・終端の失敗の handler
 
 
 def test_t3_cloudwatch_alarm_statement_is_the_only_service_principal() -> None:
@@ -201,7 +208,7 @@ def test_t5_the_template_has_exactly_these_sixteen_functions() -> None:
         name for name, r in resources().items() if r["Type"] == "AWS::Serverless::Function"
     )
     assert actual == _ALL_FUNCTIONS
-    assert len(actual) == 16
+    assert len(actual) == 18  # #53: 16 + 定点評価の worker・終端の失敗の handler
 
 
 @pytest.mark.parametrize("name", _OTHERS)
@@ -280,12 +287,36 @@ _EXPECTED_ENV_KEYS = {
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
     "EvaluationFunction": [
+        # #53: 数の行の分割・fan-out の状態の表・行列・閾値(意図して追加)
+        "EVALUATION_COMPLETED_COUNTER_SHARDS",
+        "EVALUATION_EXECUTION_MODE",
+        "EVALUATION_FANOUT_MAX_PAIRS_PER_MESSAGE",
+        "EVALUATION_FANOUT_QUEUE_URL",
+        "EVALUATION_FANOUT_STATE_TABLE",
+        "EVALUATION_FANOUT_TERMINAL_QUEUE_URL",
+        "EVALUATION_PROVIDER_FAILURE_THRESHOLD",
         # #52: 予定の行の書込の有無と、評価の取り出し方(意図して追加)
         "EVALUATION_SCHEDULE_WRITE_ENABLED",
         "EVALUATION_SELECTION_MODE",
         "INCIDENT_NOTIFICATION_TOPIC_ARN",
         "WEEKLY_AGGREGATE_WRITE_ENABLED",
         "WEEKLY_EVALUATION_AGGREGATE_TABLE",
+    ],
+    # Issue #53: 定点評価の worker(新規)
+    "EvaluationWorkerFunction": [
+        "EVALUATION_COMPLETED_COUNTER_SHARDS",
+        "EVALUATION_FANOUT_STATE_TABLE",
+        "EVALUATION_PROVIDER_FAILURE_THRESHOLD",
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",
+        "EVALUATION_SELECTION_MODE",
+        "INCIDENT_NOTIFICATION_TOPIC_ARN",
+        "WEEKLY_AGGREGATE_WRITE_ENABLED",
+        "WEEKLY_EVALUATION_AGGREGATE_TABLE",
+    ],
+    # Issue #53: 定点評価の終端の失敗の handler(新規)
+    "EvaluationTerminalFailureHandlerFunction": [
+        "EVALUATION_FANOUT_STATE_TABLE",
+        "INCIDENT_NOTIFICATION_TOPIC_ARN",
     ],
     # Issue #670(HF-5): INCIDENT_NOTIFICATION_TOPIC_ARNは意図して追加
     "LineWebhookFunction": [
@@ -354,6 +385,23 @@ _EXPECTED_STATEMENT_SIDS = {
         # #52: 予定の行の Query / GetItem と、済みにする UpdateItem(意図して追加・末尾)
         "ReadPendingEvaluationSchedule",
         "CompleteEvaluationSchedule",
+        # #53: fan-out の状態の表・行列への送信・行列の数の読取(意図して追加・末尾)
+        "EvaluationFanoutState",
+        "SendEvaluationFanoutMessages",
+        "ReadEvaluationQueueDepth",
+    ],
+    # Issue #53(新規)
+    "EvaluationWorkerFunction": [
+        "UpdateWeeklyEvaluationAggregate",
+        "PutEvaluationRunSummaryAudit",
+        "PublishIncidentNotification",
+        "CompleteEvaluationSchedule",
+        "EvaluationFanoutState",
+    ],
+    "EvaluationTerminalFailureHandlerFunction": [
+        "PutEvaluationRunSummaryAudit",
+        "PublishIncidentNotification",
+        "EvaluationFanoutState",
     ],
     # Issue #670(HF-5): PublishIncidentNotificationは意図して追加(末尾)
     "LineWebhookFunction": [
@@ -373,7 +421,10 @@ _EXPECTED_POLICY_ENTRIES = {
     "WatchlistDispatcherFunction": 5,
     "WatchlistWorkerFunction": 4,
     "WatchlistTerminalFailureHandlerFunction": 17,
-    "EvaluationFunction": 6,
+    # #53: fan-out の Statement を 1 つ追加
+    "EvaluationFunction": 7,
+    "EvaluationWorkerFunction": 3,
+    "EvaluationTerminalFailureHandlerFunction": 1,
     "LineWebhookFunction": 11,
 }
 

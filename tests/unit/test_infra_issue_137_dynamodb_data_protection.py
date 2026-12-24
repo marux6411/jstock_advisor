@@ -60,6 +60,11 @@ _UNPROTECTED_RESOURCES = frozenset(
         "TradeDetectionRunLockTable",
         "WatchlistCandidateProgressTable",
         "WatchlistRotationDispatchLeaseTable",
+        # Issue #53: 定点評価の fan-out の run の状態(進み具合・結果の件数・遮断器の印・失敗の続いた
+        # 日数)。復元すると古い run が「未集計」として戻り、救済が過去の run を集計し直す。
+        # 失っても、評価の結果・済みの印は別の表にあり、次の run は予定の表から作り直せる。
+        # 古い行は TTL で消える。
+        "EvaluationFanoutStateTable",
         # TEMPORARY — VALIDATION 実行専用
         "ValidationDailyNotificationPriorityTable",
         "ValidationHoldingsSnapshotTable",
@@ -85,7 +90,8 @@ _UNPROTECTED_RESOURCES = frozenset(
 #: (#137)と同水準の保護を適用する。VALIDATION実行専用の対応テーブルは無い(A6a時点では
 #: LineWebhookFunctionのみが読み書きし、VALIDATION実行モード専用の分岐を持たないため)。
 _EXPECTED_PROTECTED_COUNT = 42
-_EXPECTED_UNPROTECTED_COUNT = 18
+#: Issue #53: EvaluationFanoutStateTable(対象外。TEMPORARY)を追加。
+_EXPECTED_UNPROTECTED_COUNT = 19
 
 
 def _load_template() -> dict[str, Any]:

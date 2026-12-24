@@ -462,6 +462,21 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:evaluation_schedule",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #53(定点評価の fan-out): T3 = 時刻由来の値(run の識別子 = JST の暦日、dispatcher の
+    # 候補の上限 = JST の今日 + 14 日、worker の最後の期日の判定、失敗の続いた日数 = run の日の数、
+    # 救済と翌日の dispatcher の集計、TTL = 今 + 35 日 / 90 日)で、配る組・評価する組・数え方が
+    # 変わる consumer。期日の計算は #52 の関数を呼ぶだけで、business_calendar.py / jst.py /
+    # market_session.py / price_freshness.py は変えていない(T1 には当たらない)。
+    # T4 = 固定の日時(JST の 18 時の水曜と翌日の木曜・UTC では前日の JST の暦日)を新規に導入した。
+    # wall clock・freezegun は使わない(`now`・`clock`・TTL の時計はすべて引数で渡す。
+    # 救済の 60 秒の待ちも差し替える)。可変の module-level state は無い(監査の記録と異常の
+    # 知らせは monkeypatch で差し替えて戻す)。cohort の相手はいない(SOLO。#52 と同じ扱い)。
+    _Entry(
+        module="tests/unit/test_issue_53_evaluation_fanout.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:evaluation_fanout",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -490,6 +505,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_28_watchlist_backlog_progress.py",
         "tests/unit/test_issue_34_rebuild_fairness_and_excerpt_limit.py",
         "tests/unit/test_issue_52_evaluation_schedule.py",
+        "tests/unit/test_issue_53_evaluation_fanout.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",

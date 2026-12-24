@@ -32,11 +32,28 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
 from typing import Any
 
 from jstock_advisor.config.loader import load_config
+from jstock_advisor.config.models import AppConfig
 from jstock_advisor.domain.business_calendar import BusinessCalendar
+from jstock_advisor.infrastructure.evaluation_schedule_store import (
+    SelectionMode,
+    build_evaluation_schedule_store,
+    selection_mode_from_env,
+)
 from jstock_advisor.lambda_handlers._review_execution_mode import reject_execution_mode
+from jstock_advisor.services.evaluation_fanout_service import (
+    DEFAULT_MAX_PAIRS_PER_MESSAGE,
+    DEFAULT_PROVIDER_FAILURE_THRESHOLD,
+    EXECUTION_MODE_ENV,
+    EXECUTION_MODE_FANOUT,
+    EXECUTION_MODE_SERIAL,
+    MAX_PAIRS_ENV,
+    PROVIDER_FAILURE_THRESHOLD_ENV,
+    EvaluationFanoutService,
+)
 from jstock_advisor.services.evaluation_run_audit import record_run_summary
 from jstock_advisor.services.incident_envelope_publisher import publish_incident_envelope
 from jstock_advisor.services.provider_factory import build_real_provider_bundle
@@ -129,16 +146,114 @@ def _build_time_budget(context: object) -> TimeBudget:
     return TimeBudget()
 
 
+#: Issue #53: 救済の schedule が渡す event の key と値(dispatcher の 1 時間後から 1 時間ごと)。
+RESCUE_EVENT_KEY = "evaluation_fanout_action"
+RESCUE_EVENT_VALUE = "rescue"
+
+
+def execution_mode_from_env() -> str:
+    """Issue #53: 評価の実行の形。未設定・空は SERIAL。**未知の値は例外**(黙って選ばない)。"""
+    raw = os.environ.get(EXECUTION_MODE_ENV, "").strip()
+    if not raw:
+        return EXECUTION_MODE_SERIAL
+    if raw not in (EXECUTION_MODE_SERIAL, EXECUTION_MODE_FANOUT):
+        raise ValueError(f"{EXECUTION_MODE_ENV} の値が不正です(SERIAL / FANOUT のどちらか)")
+    return raw
+
+
+def _positive_int_from_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    value = int(raw) if raw else default
+    if value < 1:
+        raise ValueError(f"{name} must be >= 1")
+    return value
+
+
+def build_fanout_service(
+    config: AppConfig,
+    evaluation_service: RecommendationEvaluationService | None,
+    *,
+    with_queue: bool,
+    with_schedule: bool,
+) -> EvaluationFanoutService:
+    """Issue #53: 環境変数から fan-out の service を組み立てる(Lambda 専用。AWS の実装を使う)。"""
+    from jstock_advisor.infrastructure.aws.evaluation_fanout_dynamodb import (
+        DynamoEvaluationFanoutStore,
+        SqsEvaluationQueue,
+    )
+
+    return EvaluationFanoutService(
+        evaluation_service=evaluation_service,
+        store=DynamoEvaluationFanoutStore.from_environment(),
+        queue=SqsEvaluationQueue.from_environment() if with_queue else None,
+        schedule_store=build_evaluation_schedule_store() if with_schedule else None,
+        calendar_horizon_days=config.review_improvement.evaluation_horizon_days,
+        max_pairs_per_message=_positive_int_from_env(MAX_PAIRS_ENV, DEFAULT_MAX_PAIRS_PER_MESSAGE),
+        provider_failure_threshold=_positive_int_from_env(
+            PROVIDER_FAILURE_THRESHOLD_ENV, DEFAULT_PROVIDER_FAILURE_THRESHOLD
+        ),
+    )
+
+
+def _fanout_enabled() -> bool:
+    """Issue #53: FANOUT は INDEXED の時だけ有効。それ以外は SERIAL で動き、WARNING を出す
+    (全件の読取の上で fan-out しない)。"""
+    if execution_mode_from_env() != EXECUTION_MODE_FANOUT:
+        return False
+    if selection_mode_from_env() is not SelectionMode.INDEXED:
+        logger.warning(
+            "evaluation_handler: FANOUT requires INDEXED selection; running SERIAL instead"
+        )
+        return False
+    return True
+
+
+def _rescue(now: dt.datetime, config: AppConfig) -> dict[str, Any]:
+    """Issue #53 F4: 集計されないまま残った run を、行列が空になってから集計する。"""
+    service = build_fanout_service(config, None, with_queue=True, with_schedule=False)
+    finalized = service.rescue(now)
+    if finalized is not None and finalized.unexpected_failure_count > 0:
+        raise EvaluationRunPartialFailureError(finalized.unexpected_failure_count)
+    return {
+        "execution_mode": EXECUTION_MODE_FANOUT,
+        "rescue_finalized": finalized is not None,
+    }
+
+
+def _dispatch(
+    now: dt.datetime, config: AppConfig, service: RecommendationEvaluationService
+) -> dict[str, Any]:
+    fanout = build_fanout_service(config, service, with_queue=True, with_schedule=True)
+    outcome = fanout.dispatch(now)
+    finalized = outcome.finalized
+    if finalized is not None and finalized.unexpected_failure_count > 0:
+        raise EvaluationRunPartialFailureError(finalized.unexpected_failure_count)
+    return {
+        "execution_mode": EXECUTION_MODE_FANOUT,
+        "dispatched": outcome.dispatched,
+        "total_messages": outcome.total_messages,
+        "finalized": finalized is not None,
+    }
+
+
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
     reject_execution_mode(event, handler_name="evaluation")
     now = dt.datetime.now(dt.UTC)
     config = load_config()
+    if isinstance(event, dict) and event.get(RESCUE_EVENT_KEY) == RESCUE_EVENT_VALUE:
+        # 救済の schedule は SERIAL のときも動く。最新の run が無い・集計済みなら何もしない
+        # (FANOUT から SERIAL へ戻した後に残った run も、ここで集計される)。
+        logger.info("evaluation_handler rescue start: now=%s", now.isoformat())
+        return _rescue(now, config)
     calendar = BusinessCalendar.from_config(config.holiday_calendar)
     providers = build_real_provider_bundle(now, config)
     service = RecommendationEvaluationService(
         market_data_provider=providers.market_data, config=config, business_calendar=calendar
     )
     logger.info("evaluation_handler start: now=%s", now.isoformat())
+
+    if _fanout_enabled():
+        return _dispatch(now, config, service)
 
     outcome = service.run_due_evaluations_single_pass(
         now,

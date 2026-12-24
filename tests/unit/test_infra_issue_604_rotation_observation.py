@@ -369,7 +369,7 @@ def test_existing_functions_change_only_through_the_config_layer() -> None:
 def test_the_function_count_is_sixteen() -> None:
     functions = [n for n, r in resources().items() if r.get("Type") == "AWS::Serverless::Function"]
 
-    assert len(functions) == 16  # 既存 15 + P
+    assert len(functions) == 18  # 既存 15 + P + #53 の定点評価の worker・終端の失敗の handler
 
 
 def test_the_expected_diff_is_written_in_the_runbook() -> None:

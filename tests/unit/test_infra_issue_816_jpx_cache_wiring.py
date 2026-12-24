@@ -74,6 +74,15 @@ _DECLARATION: dict[str, tuple[bool, str]] = {
     ),
     "DisclosureCheckFunction": (False, "BuySignalService も StockDisplayNameResolver も構築しない"),
     "EvaluationFunction": (False, "BuySignalService も StockDisplayNameResolver も構築しない"),
+    # #53: 定点評価の worker・終端の失敗の handler(評価の部品と fan-out の状態の表だけ)
+    "EvaluationWorkerFunction": (
+        False,
+        "BuySignalService も StockDisplayNameResolver も構築しない",
+    ),
+    "EvaluationTerminalFailureHandlerFunction": (
+        False,
+        "BuySignalService も StockDisplayNameResolver も構築しない",
+    ),
     "IncidentNotifierFunction": (
         False,
         "BuySignalService も StockDisplayNameResolver も構築しない",
