@@ -661,7 +661,7 @@ def test_backfill_is_idempotent_and_repairs_stale_rows(
         config=config,
         calendar=calendar,
     )
-    dry = backfill.plan()
+    dry = backfill.plan(_NOW)
     assert store.entry_count() == 0  # dry-run は書かない
     first = backfill.execute(_NOW)
     assert first.rows_written == dry.rows_written == first.unevaluated_pairs

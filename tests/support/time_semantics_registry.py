@@ -444,6 +444,24 @@ _REGISTRY: tuple[_Entry, ...] = (
         cohort="SOLO:rebuild_fairness_and_excerpt_limit",
         wall_clock_policy=_FORBIDDEN,
     ),
+    # Issue #52(定点評価の予定の行): T3 = 時刻由来の値(推奨の時刻 → 営業日・暦日の期間の期日、
+    # v1/v2 の day-zero の切替、INDEXED の候補の上限 = JST の今日 + 14 日、移し替えの「今日までに
+    # 期日が来た」)で、評価する組・予定の行の期日が変わる consumer。期日の計算は評価の service の
+    # 中から module の関数へ移しただけで、式は変えていない。business_calendar.py / jst.py /
+    # market_session.py / price_freshness.py は変えていない(呼び出すだけ)ので T1 には当たらない。
+    # T4 = 固定の日時(JST の正午・V2_CUTOVER_AT の 1 分前とちょうど・連休の前の JST 深夜)と、
+    # 全件の読取と予定の行の読取の一致を新規に導入した。wall clock・freezegun は使わない
+    # (`now` は引数で渡す)。ただし CLI のテスト 2 件は、src の CLI が実行の時刻を
+    # wall clock で取る経路を通る。検査するのは今日に依らない値(読んだ件数・未評価の組の
+    # 銘柄の数・識別子と銘柄コードが出ないこと・何も書かないこと)だけである。
+    # 可変の module-level state は書込の部品の process 内の cache だけで、時刻に依らず、テストは
+    # 差し替えて戻す。cohort の相手はいない(SOLO。先例 #34 / 定点評価の v1/v2 の切替)。
+    _Entry(
+        module="tests/unit/test_issue_52_evaluation_schedule.py",
+        triggers=("T3", "T4"),
+        cohort="SOLO:evaluation_schedule",
+        wall_clock_policy=_FORBIDDEN,
+    ),
 )
 
 # V8: registry から静かに削除して guard を無効化する経路を塞ぐ。
@@ -471,6 +489,7 @@ _KNOWN_TIME_SENSITIVE_MODULES = frozenset(
         "tests/unit/test_issue_29_incident_message_wording.py",
         "tests/unit/test_issue_28_watchlist_backlog_progress.py",
         "tests/unit/test_issue_34_rebuild_fairness_and_excerpt_limit.py",
+        "tests/unit/test_issue_52_evaluation_schedule.py",
         "tests/unit/test_recommendation_evaluation_service.py",
         "tests/unit/test_calibration_dataset_service.py",
         "tests/unit/test_market_holiday_gate.py",
