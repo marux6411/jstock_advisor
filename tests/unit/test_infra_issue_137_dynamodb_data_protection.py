@@ -90,7 +90,8 @@ _UNPROTECTED_RESOURCES = frozenset(
 #: (#137)と同水準の保護を適用する。VALIDATION実行専用の対応テーブルは無い(A6a時点では
 #: LineWebhookFunctionのみが読み書きし、VALIDATION実行モード専用の分岐を持たないため)。
 _EXPECTED_PROTECTED_COUNT = 42
-#: Issue #53: EvaluationFanoutStateTable(対象外。TEMPORARY)を追加。
+#: Issue #53: EvaluationFanoutStateTable を対象外へ追加した(恒久の対象外。本番の進み具合の状態で、
+#: ロック・claim・進捗の表と同じ扱い。VALIDATION 実行専用の一時的な表ではない)。
 _EXPECTED_UNPROTECTED_COUNT = 19
 
 
