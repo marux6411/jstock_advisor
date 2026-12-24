@@ -84,7 +84,7 @@ _UNPROTECTED_RESOURCES = frozenset(
 #: 資金管理データであり、失うと再生成できないため、HoldingDecisionRuntimeConfigTable
 #: (#137)と同水準の保護を適用する。VALIDATION実行専用の対応テーブルは無い(A6a時点では
 #: LineWebhookFunctionのみが読み書きし、VALIDATION実行モード専用の分岐を持たないため)。
-_EXPECTED_PROTECTED_COUNT = 41
+_EXPECTED_PROTECTED_COUNT = 42
 _EXPECTED_UNPROTECTED_COUNT = 18
 
 

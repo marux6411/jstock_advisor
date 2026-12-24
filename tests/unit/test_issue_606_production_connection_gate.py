@@ -918,6 +918,8 @@ _KNOWN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
         "CLAUDECODE",
         "DYNAMODB_TABLE_PREFIX",
         "EDINET_API_KEY",
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",  # #52(定点評価の予定の行。#128 の入口ではない)
+        "EVALUATION_SELECTION_MODE",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GITHUB_APP_SECRET_ARN",
         "GITHUB_REPOSITORY",
         "HOLDINGS_WATCHLIST_FUNCTION_NAME",
@@ -949,6 +951,8 @@ _KNOWN_TEMPLATE_PARAMETERS: frozenset[str] = frozenset(
         "DeployPrincipalArn",
         "EdinetApiKeySecretArn",
         "EdinetCredentialRotationVersion",
+        "EvaluationScheduleWriteEnabled",  # #52(定点評価の予定の行。#128 の入口ではない)
+        "EvaluationSelectionMode",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GithubAppSecretArn",
         "GithubRepository",
         "HoldingsWatchlistReservedConcurrentExecutions",
@@ -983,6 +987,8 @@ _KNOWN_TEMPLATE_ENVIRONMENT: frozenset[str] = frozenset(
         "DYNAMODB_TABLE_PREFIX",
         "EDINET_API_KEY",
         "EDINET_CREDENTIAL_ROTATION_VERSION",
+        "EVALUATION_SCHEDULE_WRITE_ENABLED",  # #52(定点評価の予定の行。#128 の入口ではない)
+        "EVALUATION_SELECTION_MODE",  # #52(定点評価の予定の行。#128 の入口ではない)
         "GITHUB_APP_SECRET_ARN",
         "GITHUB_REPOSITORY",
         "HOLDINGS_WATCHLIST_FUNCTION_NAME",

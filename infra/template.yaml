@@ -63,6 +63,22 @@ Parameters:
       週次評価集計(WeeklyEvaluationAggregateTable)の加算・marker を1回のTransactWriteItemsで行う。
       **既定は false(従来どおり insert_if_absent)。** 有効化は backfill(全履歴の集計の作成)の後の
       別の承認による(docs/operations_manual.md 28節)。
+  EvaluationScheduleWriteEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Issue #52。true にすると、推奨の保存の後に評価の予定の行を書き(best-effort)、定点評価が
+      評価を保存した組の予定の行を済みにする。**既定は false(今と同じ)。** 有効化と移し替えの
+      順序は docs/operations_manual.md による(別の承認)。
+  EvaluationSelectionMode:
+    Type: String
+    Default: FULL_SCAN
+    AllowedValues: [FULL_SCAN, SHADOW, INDEXED]
+    Description: >
+      Issue #52。定点評価の取り出し方。FULL_SCAN(既定。今と同じ全件の読取)/ SHADOW(全件の
+      読取で評価し、予定の行との差を数える)/ INDEXED(予定の行だけを読む)。SHADOW・INDEXED は
+      EvaluationScheduleWriteEnabled=true と移し替えの後に、別の承認で切り替える。
   WeeklyAggregateReadEnabled:
     Type: String
     Default: "false"
@@ -1125,6 +1141,41 @@ Resources:
         - AttributeName: evaluation_id
           KeyType: HASH
 
+  # Issue #52: 評価の予定の行(推奨 × 評価の期間ごとに 1 行 + 数の行)。定点評価が
+  # 推奨・評価結果の 2 つの表を全件読まずに済むようにする。GSI は未評価の行だけが載る
+  # sparse index(pending を済みにした時に REMOVE する)。
+  # 推奨・評価結果から作り直せる(移し替えの CLI)が、数の行と済みの印の時刻を持つため、
+  # 業務データと同じ保護を付ける。
+  EvaluationScheduleTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TableName: !Sub "${TablePrefix}-evaluation_schedule"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: schedule_id
+          AttributeType: S
+        - AttributeName: pending
+          AttributeType: S
+        - AttributeName: due_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: schedule_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: pending-due-index
+          KeySchema:
+            - AttributeName: pending
+              KeyType: HASH
+            - AttributeName: due_key
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
   RuleVersionsTable:
     Type: AWS::DynamoDB::Table
     # Issue #137: 失うと再生成できないデータのため、stack 削除・置換で
@@ -1734,6 +1785,8 @@ Resources:
       Timeout: 900
       Environment:
         Variables:
+          # Issue #52: 既定 false。true のとき、推奨の保存の後に評価の予定の行を書く(best-effort)。
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
           # Issue #725: HANDLED_FAILURE通知(publish_incident_envelope)の到達経路。
           # WatchlistBatchReconcilerFunction(#506)と同じ配線(Topic ARN + sns:Publish + Topic policy)。
           INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
@@ -1918,6 +1971,13 @@ Resources:
                 - secretsmanager:GetSecretValue
               Resource:
                 - !Ref AllocationShadowOwnerRefKeyV1
+        # Issue #52: 推奨の保存の後に、評価の予定の行を条件付き PutItem で書く(読取・更新・削除はしない)。
+        - Statement:
+            - Sid: PutEvaluationScheduleRows
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
       # Issue #318: _fanout.dispatch_async(InvocationType="Event")による
       # 自己呼び出しと、Reconcilerからの完了リカバリ呼び出しが**非同期**である。
       # 既定は「2回再試行/最大6時間」で、行き先が無いため失敗は静かに消えていた。
@@ -1972,6 +2032,8 @@ Resources:
       ReservedConcurrentExecutions: !Ref BuyCandidateReservedConcurrentExecutions
       Environment:
         Variables:
+          # Issue #52: 既定 false。true のとき、推奨の保存の後に評価の予定の行を書く(best-effort)。
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
           # Issue #725: HANDLED_FAILURE通知(publish_incident_envelope)の到達経路。
           # WatchlistBatchReconcilerFunction(#506)と同じ配線(Topic ARN + sns:Publish + Topic policy)。
           INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
@@ -2105,6 +2167,13 @@ Resources:
                 - secretsmanager:GetSecretValue
               Resource:
                 - !Ref AllocationShadowOwnerRefKeyV1
+        # Issue #52: 推奨の保存の後に、評価の予定の行を条件付き PutItem で書く(読取・更新・削除はしない)。
+        - Statement:
+            - Sid: PutEvaluationScheduleRows
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
       Events:
         BuyCandidateQueue:
           Type: SQS
@@ -2125,6 +2194,8 @@ Resources:
       Timeout: 900
       Environment:
         Variables:
+          # Issue #52: 既定 false。true のとき、推奨の保存の後に評価の予定の行を書く(best-effort)。
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
           # Issue #725: HANDLED_FAILURE通知(publish_incident_envelope)の到達経路。
           # WatchlistBatchReconcilerFunction(#506)と同じ配線(Topic ARN + sns:Publish + Topic policy)。
           INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
@@ -2282,6 +2353,13 @@ Resources:
               Action: sns:Publish
               Resource:
                 - !Ref IncidentNotificationTopic
+        # Issue #52: 推奨の保存の後に、評価の予定の行を条件付き PutItem で書く(読取・更新・削除はしない)。
+        - Statement:
+            - Sid: PutEvaluationScheduleRows
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
       # Issue #318: _fanout.dispatch_async(InvocationType="Event")による
       # 自己呼び出しと、Reconcilerからの完了リカバリ呼び出しが**非同期**である。
       # 既定は「2回再試行/最大6時間」で、行き先が無いため失敗は静かに消えていた。
@@ -2338,6 +2416,8 @@ Resources:
       ReservedConcurrentExecutions: !Ref HoldingsWatchlistReservedConcurrentExecutions
       Environment:
         Variables:
+          # Issue #52: 既定 false。true のとき、推奨の保存の後に評価の予定の行を書く(best-effort)。
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
           # Issue #725: HANDLED_FAILURE通知(publish_incident_envelope)の到達経路。
           # WatchlistBatchReconcilerFunction(#506)と同じ配線(Topic ARN + sns:Publish + Topic policy)。
           INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
@@ -2452,6 +2532,13 @@ Resources:
               Action: sns:Publish
               Resource:
                 - !Ref IncidentNotificationTopic
+        # Issue #52: 推奨の保存の後に、評価の予定の行を条件付き PutItem で書く(読取・更新・削除はしない)。
+        - Statement:
+            - Sid: PutEvaluationScheduleRows
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
       Events:
         HoldingsWatchlistQueue:
           Type: SQS
@@ -2534,6 +2621,9 @@ Resources:
           # Issue #537: 既定 false。true のとき、暦日7日の評価の保存が Transaction(EvaluationResult + Aggregate)になる。
           WEEKLY_AGGREGATE_WRITE_ENABLED: !Ref WeeklyAggregateWriteEnabled
           WEEKLY_EVALUATION_AGGREGATE_TABLE: !Ref WeeklyEvaluationAggregateTable
+          # Issue #52: 既定 false / FULL_SCAN(今と同じ)。切替の順序は docs/operations_manual.md。
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
+          EVALUATION_SELECTION_MODE: !Ref EvaluationSelectionMode
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref RecommendationsTable }
         - DynamoDBCrudPolicy: { TableName: !Ref EvaluationResultsTable }
@@ -2566,6 +2656,23 @@ Resources:
               Action: sns:Publish
               Resource:
                 - !Ref IncidentNotificationTopic
+        # Issue #52: 評価の予定の行。読むのは未評価の行の GSI の Query と数の行の GetItem だけ
+        # (表の Scan はしない)。済みにするのは UpdateItem(数の行の加算と 1 つの
+        # TransactWriteItems)。PutItem・DeleteItem は付けない(行を作るのは推奨の保存の側)。
+        - Statement:
+            - Sid: ReadPendingEvaluationSchedule
+              Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:GetItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
+                - !Sub "${EvaluationScheduleTable.Arn}/index/pending-due-index"
+            - Sid: CompleteEvaluationSchedule
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
       Events:
         DailyEvening:
           Type: ScheduleV2
@@ -2627,6 +2734,53 @@ Resources:
       Period: 900
       EvaluationPeriods: 1
       Threshold: 720000 # ミリ秒。EvaluationFunctionのTimeout 900秒 × 0.8
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
+  # Issue #52 F1: 推奨の保存の後に、評価の予定の行を書けなかったことの検知。
+  # 予定の行が欠けた推奨は、INDEXED では評価の対象に現れない(SHADOW の差では見えなくなる)。
+  # 推奨の表へ書く本番の Lambda は 4 つだけ(tests/unit/test_issue_52_recommendation_write_paths.py
+  # が固定する)。そのログの固定の WARNING(コードの定数と同じ文言)を数え、1 件でも出たら通知する。
+  # 補いは移し替えの CLI(冪等)で行う(docs/operations_manual.md 45.6)。
+  # ★ Worker 2 つ(BuyCandidateWorker / HoldingsWatchlistWorker)の log group は、fan-out が無効の間は
+  #   存在せず、MetricFilter を付けると ChangeSet の EXECUTE が失敗する(39.4 節と同じ)。無効の間は
+  #   Worker は動かず推奨も保存しないので、filter は 2 つの dispatcher の log group にだけ付ける。
+  #   fan-out を有効にする前に、Worker の log group へ同じ filter を足すこと(テストが既定値で強制する)。
+  EvaluationScheduleWriteFailureBuyCandidatesFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${BuyCandidatesFunction}"
+      FilterPattern: '?"evaluation schedule write failed" ?"recommendation inserted hook failed"'
+      MetricTransformations:
+        - MetricNamespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+          MetricName: WriteFailure
+          MetricValue: "1"
+
+  EvaluationScheduleWriteFailureHoldingsWatchlistFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${HoldingsWatchlistFunction}"
+      FilterPattern: '?"evaluation schedule write failed" ?"recommendation inserted hook failed"'
+      MetricTransformations:
+        - MetricNamespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+          MetricName: WriteFailure
+          MetricValue: "1"
+
+  EvaluationScheduleWriteFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-schedule-write-failure"
+      AlarmDescription: >-
+        推奨の保存の後に、評価の予定の行を書けなかった(推奨は保存済み)。移し替えの CLI で補う。
+        Issue #52参照。
+      Namespace: !Sub "${AWS::StackName}/EvaluationSchedule"
+      MetricName: WriteFailure
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:

@@ -20,6 +20,7 @@ from jstock_advisor.cli import (
     candidate_universe,
     decision_performance,
     evaluation,
+    evaluation_schedule,
     feedback,
     holding_decision,
     holdings,
@@ -54,6 +55,7 @@ app.add_typer(analyze.app, name="analyze")
 app.add_typer(audit.app, name="audit")
 app.add_typer(transactions.app, name="transactions")
 app.add_typer(evaluation.app, name="evaluation")
+app.add_typer(evaluation_schedule.app, name="evaluation-schedule")
 app.add_typer(performance.app, name="performance")
 app.add_typer(decision_performance.app, name="decision-performance")
 app.add_typer(feedback.app, name="feedback")
