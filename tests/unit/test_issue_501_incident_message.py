@@ -196,6 +196,9 @@ _REVIEWED_CURRENT_HANDLED_FAILURE_REASON_CODES = frozenset(
         # evaluation_handler.py(同2箇所。モジュール定数経由)
         "EVALUATION_AGGREGATE_COMMIT_FAILED",
         "EVALUATION_AUDIT_PERSIST_FAILED",
+        # evaluation_fanout_service.py(Issue #53。モジュール定数経由。集計・監査の 2 件は
+        # evaluation_handler.py と同じ reason_code を使い、新しいのは見送りの 1 件だけ)
+        "EVALUATION_FANOUT_PARTIAL_DEFERRED",
         # watchlist_batch_finalizer.py(envelope辞書に直接記載。2箇所)
         "watchlist_finalizer_repository_add_failed",
         "watchlist_finalizer_unexpected_error_count",
@@ -548,6 +551,8 @@ _REVIEWED_HANDLED_FAILURE_FILES = frozenset(
         "services/holding_decision_runtime_config_service.py",
         # Issue #670(HF-5)
         "services/trading_pause_service.py",
+        # Issue #53(定点評価の fan-out の集計)
+        "services/evaluation_fanout_service.py",
     }
 )
 
@@ -744,6 +749,10 @@ _REVIEWED_INCIDENT_CONTENT_LABELS = {
     "HOLDINGS_WATCHLIST_ANALYSIS_FAILED": "保有銘柄分析の一部が完了しませんでした",
     "EVALUATION_AGGREGATE_COMMIT_FAILED": "評価結果の集計確定に失敗しました",
     "EVALUATION_AUDIT_PERSIST_FAILED": "評価処理の記録保存に失敗しました",
+    # Issue #53: ★ PROVISIONAL(内容文は deploy 前に USER の確認が要る)
+    "EVALUATION_FANOUT_PARTIAL_DEFERRED": (
+        "一部の銘柄の評価ができなかったため、翌日に自動でやり直します"
+    ),
     "WATCHLIST_FINALIZER_REPOSITORY_ADD_FAILED": "ウォッチリストへの銘柄追加の一部に失敗しました",
     "WATCHLIST_FINALIZER_UNEXPECTED_ERROR_COUNT": (
         "ウォッチリスト判定処理で想定外のエラーが発生しました"
@@ -963,8 +972,8 @@ def test_every_lambda_function_in_the_template_has_an_entry() -> None:
     functions = set(re.findall(r'FunctionName: !Sub "\$\{AWS::StackName\}-([a-z0-9-]+)"', template))
 
     # 監視対象の Lambda は 12 本(#132)+ incident-notifier(#503)+ worker 2 本(#533)
-    # + 資金入替の観測 P(#604 P-b4 A2)
-    assert len(functions) == 16
+    # + 資金入替の観測 P(#604 P-b4 A2)+ 定点評価の worker・終端の失敗の handler(#53)
+    assert len(functions) == 18
     # Lambda関数ではないが、HANDLED_FAILUREの発行元として対応表に載る内部名(明示的に列挙する)。
     # Issue #675(HF-10): 2つのバッチが共通で呼ぶ株主優待registryの健全性チェック。
     non_lambda_internal_names = {"shareholder-benefit-registry"}
@@ -1061,8 +1070,8 @@ def test_every_terminal_dlq_in_the_template_has_an_entry() -> None:
     resources = _load_template_resources()
     stripped = _terminal_failure_sink_queue_names(resources)
 
-    assert len(stripped) == 4  # #349: WatchlistTerminalFailure / BuyCandidateTerminalFailure /
-    # HoldingsWatchlistTerminalFailure / AsyncInvokeFailure の4本
+    assert len(stripped) == 5  # #349: WatchlistTerminalFailure / BuyCandidateTerminalFailure /
+    # HoldingsWatchlistTerminalFailure / AsyncInvokeFailure の4本 + #53: EvaluationTerminalFailure
     assert stripped == set(incident_message._QUEUE_NAME_TO_JOB)
 
 

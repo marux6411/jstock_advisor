@@ -70,9 +70,10 @@ def test_incident_notification_topic_policy_statements_have_unique_sids() -> Non
     resources = _resources()
     statement = resources[_TOPIC_POLICY_LOGICAL_ID]["Properties"]["PolicyDocument"]["Statement"]
     # Issue #725: 2 Statement(#557当時)→ 10 Statement(HANDLED_FAILURE通知を発行する8 Lambdaの
-    # 実行ロール分を追加)→ Issue #670: 11 Statement(LINE webhookの実行ロール分を追加)。
+    # 実行ロール分を追加)→ Issue #670: 11 Statement(LINE webhookの実行ロール分を追加)
+    # → Issue #53: 13 Statement(定点評価の worker・終端の失敗の handler の実行ロール分を追加)。
     # 個別の内容は test_infra_issue_725_incident_publish_wiring.py。
-    assert len(statement) == 11, "Issue #670の11 Statement構成を前提とする"
+    assert len(statement) == 13, "Issue #53の13 Statement構成を前提とする"
 
     sids = [entry.get("Sid") for entry in statement]
     assert all(sid is not None for sid in sids), (
@@ -92,6 +93,8 @@ def test_incident_notification_topic_policy_statements_have_unique_sids() -> Non
         "AllowWatchlistTerminalFailureHandlerPublish",
         "AllowEvaluationPublish",
         "AllowLineWebhookPublish",
+        "AllowEvaluationWorkerPublish",
+        "AllowEvaluationTerminalFailureHandlerPublish",
     ]
 
 

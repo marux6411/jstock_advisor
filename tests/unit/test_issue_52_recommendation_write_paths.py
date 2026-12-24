@@ -387,7 +387,15 @@ def test_template_defaults_keep_todays_behaviour() -> None:
 #: DeleteItem は持たない)。最小権限(CLAUDE.md 3 節)を後から崩す変更を検知する。
 _EXPECTED_SCHEDULE_ACTIONS = {
     **{name: {"dynamodb:PutItem"} for name in _EXPECTED_WRITER_FUNCTIONS},
-    "EvaluationFunction": {"dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem"},
+    # #53: 数の行を分けたので、数の行は BatchGetItem で読む(意図して追加)
+    "EvaluationFunction": {
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "dynamodb:UpdateItem",
+    },
+    # #53: 定点評価の worker は済みの印(UpdateItem の TransactWriteItems)だけ
+    "EvaluationWorkerFunction": {"dynamodb:UpdateItem"},
 }
 
 

@@ -99,6 +99,7 @@ markers = [
   "cohort_solo_watchlist_backlog_progress: ウォッチリストの処理待ちの滞留の判定(消えた数を最古の経過の点と timestamp で揃える。固定clock)のsolo cohort(Issue #28 / 旧#145)",
   "cohort_solo_rebuild_fairness_and_excerpt_limit: 臨時報告書の作り直しの並び(失敗の回数)と抜粋の上限のWARNING(作り直しの30日のJSTの暦日。固定clock)のsolo cohort(Issue #34 / 旧#145)",
   "cohort_solo_evaluation_schedule: 定点評価の予定の行(期日の計算の共用・全件の読取と予定の行の読取の一致。固定clock)のsolo cohort(Issue #52 / 旧#145)",
+  "cohort_solo_evaluation_fanout: 定点評価の並列化(run の識別子 = JST の暦日・worker の期日の再判定・失敗の続いた日数・TTL。固定clock)のsolo cohort(Issue #53 / 旧#145)",
   "real_market_calendar: 市場休場日gate(_market_holiday)を実カレンダーで検証するテスト。既定は営業日扱い(Issue #440)",
 ]
 

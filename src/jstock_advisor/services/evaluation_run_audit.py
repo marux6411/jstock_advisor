@@ -173,6 +173,15 @@ def _build_output_values(summary: EvaluationRunSummary) -> dict[str, Any]:
         "shadow_extra_count": summary.shadow_extra_count,
         "shadow_indexed_due_count": summary.shadow_indexed_due_count,
         "shadow_indexed_already_evaluated_count": summary.shadow_indexed_already_evaluated_count,
+        # Issue #53: 評価の実行の形と、FANOUT の run の集計だけが値を持つ項目(追加の項目)。
+        # 今の項目の意味は変えない(budget_exhausted は「その日に全部を処理しきれなかった」のまま)。
+        "execution_mode": summary.execution_mode,
+        "failed_message_count": summary.failed_message_count,
+        "deferred_message_count": summary.deferred_message_count,
+        "persistent_failed_message_count": summary.persistent_failed_message_count,
+        "recovered_message_count": summary.recovered_message_count,
+        "finalized_with_inflight": summary.finalized_with_inflight,
+        "previous_run_late_evaluated_count": summary.previous_run_late_evaluated_count,
     }
 
 

@@ -79,6 +79,41 @@ Parameters:
       Issue #52。定点評価の取り出し方。FULL_SCAN(既定。今と同じ全件の読取)/ SHADOW(全件の
       読取で評価し、予定の行との差を数える)/ INDEXED(予定の行だけを読む)。SHADOW・INDEXED は
       EvaluationScheduleWriteEnabled=true と移し替えの後に、別の承認で切り替える。
+  EvaluationExecutionMode:
+    Type: String
+    Default: SERIAL
+    AllowedValues: [SERIAL, FANOUT]
+    Description: >
+      Issue #53。定点評価の実行の形。SERIAL(既定。今と同じ 1 本の Lambda)/ FANOUT(期日の来た組を
+      銘柄ごとのメッセージで EvaluationQueue へ配り、EvaluationWorkerFunction が並列に評価する)。
+      FANOUT は EvaluationSelectionMode=INDEXED の時だけ有効(それ以外は SERIAL で動き WARNING を出す)。
+      切り替えと戻し方は docs/operations_manual.md 46 節(別の承認)。
+  EvaluationWorkerReservedConcurrentExecutions:
+    Type: Number
+    Default: 4
+    Description: >
+      Issue #53。EvaluationWorkerFunction の予約の同時実行数(= 取得先へ同時に問い合わせる本数の上限)。
+      ウォッチリストの worker と同じ値と考え方(USER の判断 #53 issuecomment-8020009175 の 3)。
+  EvaluationFanoutMaxPairsPerMessage:
+    Type: Number
+    Default: 3000
+    MinValue: 1
+    Description: >
+      Issue #53。1 メッセージに載せる(推奨, 期間)の組の上限。超える銘柄は推奨の単位で分ける。
+  EvaluationProviderFailureThreshold:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: >
+      Issue #53。run の単位の遮断器の閾値。取得先の障害と分類された失敗のメッセージ(1 メッセージ
+      1 回)がこの数に達したら、残りのメッセージは取得をせずに見送る(翌日に再び試す)。
+  EvaluationCompletedCounterShards:
+    Type: Number
+    Default: 64
+    AllowedValues: [1, 2, 4, 8, 16, 32, 64]
+    Description: >
+      Issue #53。評価の予定の表の数の行を分ける数(並列の worker の transaction の衝突を減らす)。
+      読む時は元の 1 行と分けた 64 行を全部足すので、値を変えても和は変わらない。
   WeeklyAggregateReadEnabled:
     Type: String
     Default: "false"
@@ -439,6 +474,36 @@ Resources:
     Properties:
       QueueName: !Sub "${AWS::StackName}-async-invoke-failure-dlq"
       MessageRetentionPeriod: 1209600 # 14日(WatchlistTerminalFailureDLQと同じ)
+
+  # --- Issue #53: 定点評価の fan-out の SQS キュー ---------------------------
+  # EvaluationQueue(メイン、BatchSize=1) → maxReceiveCount 3 回失敗で
+  # EvaluationTerminalFailureQueue(EvaluationTerminalFailureHandlerFunction が消費して
+  # TERMINAL_FAILED を記録する) → handler 自体が 3 回失敗した場合のみ EvaluationTerminalFailureDLQ
+  # (真の DLQ。何も自動消費しない。滞留の Alarm あり)。ウォッチリストの 3 段の形を流用する。
+  # ★ EvaluationExecutionMode=SERIAL(既定)の間は、どのキューにもメッセージは入らない。
+  EvaluationTerminalFailureDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-evaluation-terminal-failure-dlq"
+      MessageRetentionPeriod: 1209600 # 14日(WatchlistTerminalFailureDLQと同じ)
+
+  EvaluationTerminalFailureQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-evaluation-terminal-failure"
+      VisibilityTimeout: 120 # EvaluationTerminalFailureHandlerFunctionのTimeout(60秒)の2倍
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt EvaluationTerminalFailureDLQ.Arn
+        maxReceiveCount: 3
+
+  EvaluationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-evaluation-queue"
+      VisibilityTimeout: 1800 # EvaluationWorkerFunctionのTimeout(300秒)の6倍
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt EvaluationTerminalFailureQueue.Arn
+        maxReceiveCount: 3
 
   # --- Lambda Layer(依存パッケージ) -------------------------------------
 
@@ -1175,6 +1240,28 @@ Resources:
               KeyType: RANGE
           Projection:
             ProjectionType: ALL
+
+  # Issue #53: 定点評価の fan-out の run の状態(run の行・メッセージの結果の行・遮断器の印・
+  # 最新の run・銘柄ごとの失敗の状態)。一時状態なので保護を付けない(#137 の分類 TEMPORARY)。
+  # 古い行は TTL(expires_at)で消える。銘柄コードは持たない(key は hash)。
+  EvaluationFanoutStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${TablePrefix}-evaluation_fanout_state"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: run_id
+          AttributeType: S
+        - AttributeName: item_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: run_id
+          KeyType: HASH
+        - AttributeName: item_key
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
 
   RuleVersionsTable:
     Type: AWS::DynamoDB::Table
@@ -2624,6 +2711,14 @@ Resources:
           # Issue #52: 既定 false / FULL_SCAN(今と同じ)。切替の順序は docs/operations_manual.md。
           EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
           EVALUATION_SELECTION_MODE: !Ref EvaluationSelectionMode
+          # Issue #53: 既定 SERIAL(今と同じ)。FANOUT のとき、この関数は dispatcher・救済になる。
+          EVALUATION_EXECUTION_MODE: !Ref EvaluationExecutionMode
+          EVALUATION_COMPLETED_COUNTER_SHARDS: !Ref EvaluationCompletedCounterShards
+          EVALUATION_FANOUT_STATE_TABLE: !Ref EvaluationFanoutStateTable
+          EVALUATION_FANOUT_QUEUE_URL: !Ref EvaluationQueue
+          EVALUATION_FANOUT_TERMINAL_QUEUE_URL: !Ref EvaluationTerminalFailureQueue
+          EVALUATION_FANOUT_MAX_PAIRS_PER_MESSAGE: !Ref EvaluationFanoutMaxPairsPerMessage
+          EVALUATION_PROVIDER_FAILURE_THRESHOLD: !Ref EvaluationProviderFailureThreshold
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref RecommendationsTable }
         - DynamoDBCrudPolicy: { TableName: !Ref EvaluationResultsTable }
@@ -2659,12 +2754,14 @@ Resources:
         # Issue #52: 評価の予定の行。読むのは未評価の行の GSI の Query と数の行の GetItem だけ
         # (表の Scan はしない)。済みにするのは UpdateItem(数の行の加算と 1 つの
         # TransactWriteItems)。PutItem・DeleteItem は付けない(行を作るのは推奨の保存の側)。
+        # Issue #53: 数の行を分けたので、数の行は BatchGetItem(65 行を 1 回)で読む。
         - Statement:
             - Sid: ReadPendingEvaluationSchedule
               Effect: Allow
               Action:
                 - dynamodb:Query
                 - dynamodb:GetItem
+                - dynamodb:BatchGetItem
               Resource:
                 - !GetAtt EvaluationScheduleTable.Arn
                 - !Sub "${EvaluationScheduleTable.Arn}/index/pending-due-index"
@@ -2673,7 +2770,46 @@ Resources:
               Action: dynamodb:UpdateItem
               Resource:
                 - !GetAtt EvaluationScheduleTable.Arn
+        # Issue #53: FANOUT の dispatcher・集計・救済。run の状態の表は読み書きするが、
+        # Scan・DeleteItem は付けない。行列へは送るだけ(主の行列への SendMessage)。数を読むのは
+        # 主と終端の失敗の行列の GetQueueAttributes だけ(受信・削除は付けない)。
+        - Statement:
+            - Sid: EvaluationFanoutState
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt EvaluationFanoutStateTable.Arn
+            - Sid: SendEvaluationFanoutMessages
+              Effect: Allow
+              Action: sqs:SendMessage
+              Resource:
+                - !GetAtt EvaluationQueue.Arn
+            - Sid: ReadEvaluationQueueDepth
+              Effect: Allow
+              Action: sqs:GetQueueAttributes
+              Resource:
+                - !GetAtt EvaluationQueue.Arn
+                - !GetAtt EvaluationTerminalFailureQueue.Arn
       Events:
+        # Issue #53 F4: 救済(FANOUT の run が集計されないまま残った時)。dispatcher の 1 時間後から
+        # 1 時間ごと、23 時まで。行列が空でなければ何もしない。SERIAL では最新の run が無いので
+        # 何もしない(run の状態の表の GetItem 1 回だけ)。
+        HourlyFanoutRescue:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: "cron(0 19-23 ? * MON-FRI *)"
+            ScheduleExpressionTimezone: Asia/Tokyo
+            Input: '{"evaluation_fanout_action": "rescue"}'
+            # 群D と同じ(ファンアウトせず、二重実行の害が小さい: 集計は状態の条件付き更新で 1 回)
+            RetryPolicy:
+              MaximumRetryAttempts: 2
+              MaximumEventAgeInSeconds: 3600
+            FlexibleTimeWindow:
+              Mode: "OFF"
         DailyEvening:
           Type: ScheduleV2
           Properties:
@@ -2786,6 +2922,191 @@ Resources:
       AlarmActions:
         - !Ref IncidentNotificationTopic
 
+  # --- Issue #53: 定点評価の fan-out の worker・終端の失敗の handler --------------------
+  # EvaluationExecutionMode=SERIAL(既定)の間は、行列にメッセージが入らないので起動されない。
+  # ★ log group は起動されるまで作られないため、MetricFilter は付けない(Errors の Alarm は
+  #   AWS/Lambda の metric なので、log group が無くても作れる)。
+  EvaluationWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-evaluation-worker"
+      CodeUri: ../src/
+      Handler: jstock_advisor.lambda_handlers.evaluation_worker_handler.handler
+      Timeout: 300
+      ReservedConcurrentExecutions: !Ref EvaluationWorkerReservedConcurrentExecutions
+      Environment:
+        Variables:
+          INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
+          WEEKLY_AGGREGATE_WRITE_ENABLED: !Ref WeeklyAggregateWriteEnabled
+          WEEKLY_EVALUATION_AGGREGATE_TABLE: !Ref WeeklyEvaluationAggregateTable
+          EVALUATION_SCHEDULE_WRITE_ENABLED: !Ref EvaluationScheduleWriteEnabled
+          EVALUATION_SELECTION_MODE: !Ref EvaluationSelectionMode
+          EVALUATION_COMPLETED_COUNTER_SHARDS: !Ref EvaluationCompletedCounterShards
+          EVALUATION_FANOUT_STATE_TABLE: !Ref EvaluationFanoutStateTable
+          EVALUATION_PROVIDER_FAILURE_THRESHOLD: !Ref EvaluationProviderFailureThreshold
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref RecommendationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref EvaluationResultsTable }
+        - Statement:
+            - Sid: UpdateWeeklyEvaluationAggregate
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt WeeklyEvaluationAggregateTable.Arn
+            - Sid: PutEvaluationRunSummaryAudit
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt AuditLogTable.Arn
+            - Sid: PublishIncidentNotification
+              Effect: Allow
+              Action: sns:Publish
+              Resource:
+                - !Ref IncidentNotificationTopic
+            # 済みの印(予定の行の Update と数の行の ADD の 1 つの TransactWriteItems)だけ。
+            - Sid: CompleteEvaluationSchedule
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt EvaluationScheduleTable.Arn
+            - Sid: EvaluationFanoutState
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt EvaluationFanoutStateTable.Arn
+      Events:
+        EvaluationQueueMessages:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt EvaluationQueue.Arn
+            BatchSize: 1
+            MaximumBatchingWindowInSeconds: 0
+
+  EvaluationTerminalFailureHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-evaluation-terminal-failure-handler"
+      CodeUri: ../src/
+      Handler: jstock_advisor.lambda_handlers.evaluation_terminal_failure_handler.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          INCIDENT_NOTIFICATION_TOPIC_ARN: !Ref IncidentNotificationTopic
+          EVALUATION_FANOUT_STATE_TABLE: !Ref EvaluationFanoutStateTable
+      Policies:
+        - Statement:
+            - Sid: PutEvaluationRunSummaryAudit
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt AuditLogTable.Arn
+            - Sid: PublishIncidentNotification
+              Effect: Allow
+              Action: sns:Publish
+              Resource:
+                - !Ref IncidentNotificationTopic
+            - Sid: EvaluationFanoutState
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt EvaluationFanoutStateTable.Arn
+      Events:
+        TerminalFailureQueue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt EvaluationTerminalFailureQueue.Arn
+            BatchSize: 10
+
+  EvaluationWorkerFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-worker-errors"
+      AlarmDescription: >-
+        定点評価の worker Lambda が失敗した(取得先の障害で SQS の再試行に任せた時を含む)。Issue #53参照。
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EvaluationWorkerFunction
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
+  EvaluationTerminalFailureHandlerFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-terminal-failure-handler-errors"
+      AlarmDescription: >-
+        定点評価の終端の失敗の handler Lambda が失敗した。Issue #53参照。
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EvaluationTerminalFailureHandlerFunction
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
+  EvaluationTerminalFailureDLQMessagesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-terminal-failure-dlq-messages"
+      AlarmDescription: >-
+        定点評価の終端失敗DLQへメッセージが見えている。Issue #53参照。
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EvaluationTerminalFailureDLQ.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
+  # Issue #53: 片付けが進まないこと(主の行列の最古のメッセージが古くなる)の検知。
+  # ★ 閾値は暫定(3 時間 = 救済の初回の 2 時間後)。反映の後の観測で決め直す(設計 8 節)。
+  EvaluationQueueOldestMessageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-evaluation-queue-oldest-message"
+      AlarmDescription: >-
+        定点評価の行列の最古のメッセージが3時間を超えて残っている(片付けが進んでいない)。Issue #53参照。
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EvaluationQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10800
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IncidentNotificationTopic
+
   # --- 本番ジョブ異常の検知(Issue #132 X-4〔#503〕。段階1) -------------------
   # CloudWatch Alarm(上記2本)→ SNS → IncidentNotifierFunction → LINE、という
   # 通知経路1本を新設する。既存Alarmの閾値・メトリクスは変更しない(AlarmActions
@@ -2888,6 +3209,20 @@ Resources:
             Effect: Allow
             Principal:
               AWS: !GetAtt LineWebhookFunctionRole.Arn
+            Action: sns:Publish
+            Resource: !Ref IncidentNotificationTopic
+          # Issue #53: 定点評価の fan-out の集計(最後の 1 本の worker・終端の失敗の handler が
+          # 集計する時)の HANDLED_FAILURE。上と同じ方式。Sidは13件すべて一意(#557)。
+          - Sid: AllowEvaluationWorkerPublish
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt EvaluationWorkerFunctionRole.Arn
+            Action: sns:Publish
+            Resource: !Ref IncidentNotificationTopic
+          - Sid: AllowEvaluationTerminalFailureHandlerPublish
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt EvaluationTerminalFailureHandlerFunctionRole.Arn
             Action: sns:Publish
             Resource: !Ref IncidentNotificationTopic
 

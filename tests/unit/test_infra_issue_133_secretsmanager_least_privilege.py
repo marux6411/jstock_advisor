@@ -166,7 +166,8 @@ def test_template_defines_exactly_sixteen_lambda_functions() -> None:
     (全関数を横断確認している、という主張)が崩れていないかを見直す契機にする。
     """
     # 15 + #604 P-b4 A2 の資金入替の観測 P(RotationObservationFunction。Secrets Manager 権限なし)
-    assert len(_lambda_function_logical_ids()) == 16
+    # + #53 の定点評価の worker・終端の失敗の handler(どちらも Secrets Manager 権限なし)
+    assert len(_lambda_function_logical_ids()) == 18
 
 
 def test_no_lambda_function_uses_a_secretsmanager_related_sam_policy_template() -> None:

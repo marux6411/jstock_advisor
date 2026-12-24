@@ -60,6 +60,8 @@ _ALL_FUNCTIONS = frozenset(
         "BuyCandidateWorkerFunction",
         "DisclosureCheckFunction",
         "EvaluationFunction",
+        "EvaluationTerminalFailureHandlerFunction",  # #53
+        "EvaluationWorkerFunction",  # #53
         "HoldingsWatchlistFunction",
         "HoldingsWatchlistWorkerFunction",
         "IncidentNotifierFunction",

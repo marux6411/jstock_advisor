@@ -682,6 +682,27 @@ _CONTEXT_CONTRACT_MATRIX: dict[str, dict[_Dimension, _ContractCell]] = {
         ),
         _Dimension.JOB_TYPE: _cell(_ContractStatus.NOT_APPLICABLE, _NA_NO_JOB_TYPE),
     },
+    # Issue #53: 定点評価の worker・終端の失敗の handler(SQS の trigger)。親と同じ扱い
+    "evaluation_worker_handler": {
+        _Dimension.EXECUTION_MODE: _cell(_ContractStatus.REJECTS_EXPLICITLY, _REVIEW_REJECTS_MODE),
+        _Dimension.NOTIFICATION_MODE: _cell(
+            _ContractStatus.REJECTS_EXPLICITLY, _REVIEW_REJECTS_MODE
+        ),
+        _Dimension.TRADE_DETECTION_CONFIRMED: _cell(
+            _ContractStatus.NOT_APPLICABLE, _NA_NO_TRADE_DETECTION
+        ),
+        _Dimension.JOB_TYPE: _cell(_ContractStatus.NOT_APPLICABLE, _NA_NO_JOB_TYPE),
+    },
+    "evaluation_terminal_failure_handler": {
+        _Dimension.EXECUTION_MODE: _cell(_ContractStatus.REJECTS_EXPLICITLY, _REVIEW_REJECTS_MODE),
+        _Dimension.NOTIFICATION_MODE: _cell(
+            _ContractStatus.REJECTS_EXPLICITLY, _REVIEW_REJECTS_MODE
+        ),
+        _Dimension.TRADE_DETECTION_CONFIRMED: _cell(
+            _ContractStatus.NOT_APPLICABLE, _NA_NO_TRADE_DETECTION
+        ),
+        _Dimension.JOB_TYPE: _cell(_ContractStatus.NOT_APPLICABLE, _NA_NO_JOB_TYPE),
+    },
     "line_webhook_handler": {
         _Dimension.EXECUTION_MODE: _cell(
             _ContractStatus.NOT_APPLICABLE,
@@ -896,6 +917,9 @@ def test_d7_watchlist_handlers_reject_execution_mode() -> None:
         "watchlist_batch_reconciler_handler",
         # Issue #287(F-B9): 評価・レビュー系 4 handler
         "evaluation_handler",
+        # Issue #53: 定点評価の worker・終端の失敗の handler
+        "evaluation_worker_handler",
+        "evaluation_terminal_failure_handler",
         "weekly_review_handler",
         "monthly_review_handler",
         "quarterly_review_handler",

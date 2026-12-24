@@ -95,6 +95,10 @@ _INTERNAL_NAME_TO_JOB: dict[str, IncidentJob] = {
     "holdings-watchlist-worker": IncidentJob.HOLDINGS_WATCHLIST,
     "disclosure-check": IncidentJob.DISCLOSURE_CHECK,
     "evaluation": IncidentJob.EVALUATION,
+    # Issue #53: 評価を銘柄ごとの行列で処理する worker と終端の失敗の handler。実行の内容は
+    # 親と同じ「過去の推奨の評価」なので、同じ job へ割り当てる(専用の job は作らない)。
+    "evaluation-worker": IncidentJob.EVALUATION,
+    "evaluation-terminal-failure-handler": IncidentJob.EVALUATION,
     "watchlist-dispatcher": IncidentJob.WATCHLIST_SCREENING,
     "watchlist-worker": IncidentJob.WATCHLIST_SCREENING,
     "watchlist-terminal-failure-handler": IncidentJob.WATCHLIST_SCREENING,
@@ -123,6 +127,8 @@ _QUEUE_NAME_TO_JOB: dict[str, IncidentJob] = {
     "buy-candidate-terminal-failure-dlq": IncidentJob.BUY_CANDIDATES,
     "holdings-watchlist-terminal-failure-dlq": IncidentJob.HOLDINGS_WATCHLIST,
     "async-invoke-failure-dlq": IncidentJob.ASYNC_INVOKE_FAILURE,
+    # Issue #53: 評価の終端の失敗の handler 自身が 3 回失敗したメッセージの行き先(真の DLQ)。
+    "evaluation-terminal-failure-dlq": IncidentJob.EVALUATION,
 }
 
 
@@ -162,6 +168,13 @@ class IncidentContent(StrEnum):
     HOLDINGS_WATCHLIST_ANALYSIS_FAILED = "保有銘柄分析の一部が完了しませんでした"
     EVALUATION_AGGREGATE_COMMIT_FAILED = "評価結果の集計確定に失敗しました"
     EVALUATION_AUDIT_PERSIST_FAILED = "評価処理の記録保存に失敗しました"
+    # Issue #53: ★ PROVISIONAL(暫定の文言)。USER が承認したのは「この種類の知らせを 1 つ足す
+    # (1 日 1 通まで)」ことで(#53 issuecomment-8020009175 の項目 7)、この「内容」文の一字一句
+    # ではない。既存の文型に揃えた暫定案であり、deploy 前に USER の確認が要る項目として PR 本文に
+    # 載せる。評価できなかった銘柄を翌日に自動でやり直すことを伝える。銘柄名は載せない。
+    EVALUATION_FANOUT_PARTIAL_DEFERRED = (
+        "一部の銘柄の評価ができなかったため、翌日に自動でやり直します"
+    )
     WATCHLIST_FINALIZER_REPOSITORY_ADD_FAILED = "ウォッチリストへの銘柄追加の一部に失敗しました"
     WATCHLIST_FINALIZER_UNEXPECTED_ERROR_COUNT = (
         "ウォッチリスト判定処理で想定外のエラーが発生しました"
@@ -260,6 +273,8 @@ _REASON_CODE_TO_CONTENT: dict[str, IncidentContent] = {
     "HOLDINGS_WATCHLIST_ANALYSIS_FAILED": IncidentContent.HOLDINGS_WATCHLIST_ANALYSIS_FAILED,
     "EVALUATION_AGGREGATE_COMMIT_FAILED": IncidentContent.EVALUATION_AGGREGATE_COMMIT_FAILED,
     "EVALUATION_AUDIT_PERSIST_FAILED": IncidentContent.EVALUATION_AUDIT_PERSIST_FAILED,
+    # Issue #53(発行元 = services/evaluation_fanout_service.py)。内容文は PROVISIONAL。
+    "EVALUATION_FANOUT_PARTIAL_DEFERRED": IncidentContent.EVALUATION_FANOUT_PARTIAL_DEFERRED,
     "watchlist_finalizer_repository_add_failed": (
         IncidentContent.WATCHLIST_FINALIZER_REPOSITORY_ADD_FAILED
     ),

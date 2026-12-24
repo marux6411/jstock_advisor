@@ -26,13 +26,24 @@ _ALARM_LOGICAL_IDS = [
     "AsyncInvokeFailureDLQMessagesAlarm",
     "BuyCandidateTerminalFailureDLQMessagesAlarm",
     "HoldingsWatchlistTerminalFailureDLQMessagesAlarm",
+    # Issue #53: 定点評価の終端失敗DLQ(同じ即時検知)
+    "EvaluationTerminalFailureDLQMessagesAlarm",
 ]
+
+# AWS/SQS の Alarm のうち、DLQ の滞留ではないもの(この module の対象外。明示的に列挙する)。
+_NON_DLQ_SQS_ALARM_LOGICAL_IDS = frozenset(
+    {
+        # Issue #53: 主の行列の最古のメッセージの経過時間(片付けが進まないことの検知)
+        "EvaluationQueueOldestMessageAlarm",
+    }
+)
 
 _ALARM_TO_QUEUE = {
     "WatchlistTerminalFailureDLQMessagesAlarm": "WatchlistTerminalFailureDLQ",
     "AsyncInvokeFailureDLQMessagesAlarm": "AsyncInvokeFailureDLQ",
     "BuyCandidateTerminalFailureDLQMessagesAlarm": "BuyCandidateTerminalFailureDLQ",
     "HoldingsWatchlistTerminalFailureDLQMessagesAlarm": "HoldingsWatchlistTerminalFailureDLQ",
+    "EvaluationTerminalFailureDLQMessagesAlarm": "EvaluationTerminalFailureDLQ",
 }
 
 
@@ -100,7 +111,7 @@ def test_alarm_connects_to_the_existing_incident_notification_topic(logical_id: 
 
 
 def test_exactly_four_dlq_alarms_exist() -> None:
-    """対象は4本のみ(想定外のDLQ Alarmが増減していないことの網羅性ガード)。"""
+    """対象は5本のみ(#349 の4本 + #53。想定外のDLQ Alarmが増減していないことの網羅性ガード)。"""
     resources = _resources()
     alarm_logical_ids = {
         name
@@ -109,7 +120,8 @@ def test_exactly_four_dlq_alarms_exist() -> None:
         and resource.get("Properties", {}).get("Namespace") == "AWS/SQS"
     }
 
-    assert alarm_logical_ids == set(_ALARM_LOGICAL_IDS)
+    assert alarm_logical_ids == set(_ALARM_LOGICAL_IDS) | _NON_DLQ_SQS_ALARM_LOGICAL_IDS
+    assert len(_ALARM_LOGICAL_IDS) == 5
 
 
 def _referenced_logical_id(value: object) -> str | None:

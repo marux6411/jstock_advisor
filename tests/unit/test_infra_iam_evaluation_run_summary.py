@@ -90,7 +90,12 @@ def test_run_summary_audit_write_is_scoped_to_evaluation_function() -> None:
             for statement in policy.get("Statement", []) or []:
                 if statement.get("Sid") == _AUDIT_WRITE_SID:
                     holders.append(name)
-    assert holders == ["EvaluationFunction"]
+    # #53: FANOUT では、最後の 1 本の worker・終端の失敗の handler も集計して監査の記録を書く
+    assert holders == [
+        "EvaluationFunction",
+        "EvaluationWorkerFunction",
+        "EvaluationTerminalFailureHandlerFunction",
+    ]
 
 
 def test_weekly_review_function_read_access_is_deferred_to_b3() -> None:

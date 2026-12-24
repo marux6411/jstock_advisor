@@ -251,6 +251,21 @@ class EvaluationRunSummary:
     shadow_extra_count: int | None = None
     shadow_indexed_due_count: int | None = None
     shadow_indexed_already_evaluated_count: int | None = None
+    # Issue #53: 評価の実行の形(SERIAL = 1 本の Lambda〔今と同じ〕/ FANOUT = 銘柄ごとの行列)。
+    # 以下の 6 項目は FANOUT の run の集計だけが値を持つ(SERIAL では既定値のまま)。
+    # failed_message_count     再試行できない失敗・終端の失敗・行方不明で終えたメッセージの数
+    # deferred_message_count   遮断器が入っていたため、取得をせずに見送ったメッセージの数
+    # persistent_failed_message_count  失敗のうち、同じ銘柄が 2 日以上続けて失敗しているもの
+    # recovered_message_count  前の評価の日まで失敗していた銘柄が、この日に成功した数
+    # finalized_with_inflight  行列にメッセージが残ったまま集計した(翌日の dispatcher の救済)
+    # previous_run_late_evaluated_count  前の run の集計の後に保存された評価の数(件数の差の説明)
+    execution_mode: str = "SERIAL"
+    failed_message_count: int = 0
+    deferred_message_count: int = 0
+    persistent_failed_message_count: int = 0
+    recovered_message_count: int = 0
+    finalized_with_inflight: bool = False
+    previous_run_late_evaluated_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -283,6 +298,59 @@ class _MarketDataFetchError(Exception):
     def __init__(self, original: Exception) -> None:
         super().__init__(type(original).__name__)
         self.original = original
+
+
+class MarketDataFetchFailedError(Exception):
+    """Issue #53: 銘柄の単位の評価(`evaluate_stock_entries`)で、株価の取得に失敗したこと。
+
+    `original` は provider の元の例外。分類(再試行できるか)は呼び出し側が F-40 の
+    `classify_provider_failure()` で行う。本文は型名だけ(銘柄・金額を含めない)。
+    """
+
+    def __init__(self, original: Exception) -> None:
+        super().__init__(type(original).__name__)
+        self.original = original
+
+
+@dataclass(frozen=True)
+class StockEvaluationEntry:
+    """Issue #53: 1 銘柄のメッセージに載る、推奨 1 件の未評価の期間(予定の行から作る)。"""
+
+    recommendation_id: str
+    recommended_at: dt.datetime
+    recommendation_type: RecommendationType
+    business_horizons: tuple[int, ...] = ()
+    calendar_horizons: tuple[int, ...] = ()
+
+
+def _pending_pair_count(pending: Sequence[_PendingWork]) -> int:
+    return sum(
+        len(work.business_horizons) + (1 if work.calendar_horizon is not None else 0)
+        for work in pending
+    )
+
+
+@dataclass(frozen=True)
+class StockEvaluationOutcome:
+    """Issue #53: 1 銘柄の評価の結果(件数だけ)。"""
+
+    due_pairs: int
+    recommendations: int
+    recommendations_scanned: int
+    evaluated: int
+    business_evaluated: int
+    calendar_evaluated: int
+    skipped: int
+    business_skipped: int
+    calendar_skipped: int
+    concurrent_conflicts: int
+    aggregate_commit_failures: int
+    unexpected_failures: int
+    invalid_base_prices: int
+    missing: int
+    provider_calls: int
+    schedule_mark_failures: int
+    budget_exhausted: bool
 
 
 @dataclass
@@ -385,6 +453,31 @@ def _return_pct(base: Decimal, current: Decimal) -> float:
 def _chunked(values: Sequence[_PendingWork], size: int) -> Iterator[Sequence[_PendingWork]]:
     for i in range(0, len(values), size):
         yield values[i : i + size]
+
+
+class _StockGuardedRepository:
+    """Issue #53: 銘柄の単位の評価で、メッセージの銘柄と違う推奨を評価しないための薄い包み。
+
+    `get_many()` の結果から、銘柄コードの違う推奨を除く(除いた数を `mismatched` に数える)。
+    評価の側では「読めなかった」推奨として missing に 1 回だけ数えられ、組は未評価のまま残る。
+    """
+
+    def __init__(self, inner: RecommendationRepository, stock_code: str) -> None:
+        self._inner = inner
+        self._stock_code = stock_code
+        self.fetched = 0
+        self.mismatched = 0
+
+    def get_many(self, recommendation_ids: Sequence[str]) -> dict[str, Recommendation]:
+        found = self._inner.get_many(list(recommendation_ids))
+        self.fetched += len(found)
+        kept: dict[str, Recommendation] = {}
+        for recommendation_id, recommendation in found.items():
+            if recommendation.stock_code == self._stock_code:
+                kept[recommendation_id] = recommendation
+            else:
+                self.mismatched += 1
+        return kept
 
 
 class RecommendationEvaluationService:
@@ -561,64 +654,13 @@ class RecommendationEvaluationService:
         # Phase 2: 予算の許す範囲で古い順に評価する。
         market_data = RunScopedMarketDataCache(self._market_data, upper_bound=today_jst)
         acc = _RunAccumulator()
-        missing = 0
-        processed = 0
-        budget_exhausted = False
-
-        for chunk in _chunked(pending, _FETCH_CHUNK_SIZE):
-            if budget.exhausted():
-                budget_exhausted = True
-                break
-            recommendations = self._recommendations.get_many(
-                [work.recommendation_id for work in chunk]
+        try:
+            missing, budget_exhausted = self._evaluate_pending_list(
+                pending, now, index, market_data, acc, budget, started_at
             )
-            for work in chunk:
-                # 予算判定はRecommendation単位で行う。開始した1件は
-                # 全horizonを終えてから次の判定へ進む(中途半端な状態で切らない)。
-                if budget.exhausted():
-                    budget_exhausted = True
-                    break
-                recommendation = recommendations.get(work.recommendation_id)
-                if recommendation is None:
-                    # Phase 1とPhase 2の間に削除された等。取得失敗と区別して記録する。
-                    missing += 1
-                    continue
-                # Issue #26: 推奨1件の予期しない例外で run 全体を止めない(以前は、古い順に
-                # 処理する先頭の1件が毎回例外を出し、その後ろの推奨が毎日評価されなかった)。
-                # 例外の前に保存できたホライズンは保存済みのまま残り、残りは翌日に再試行される
-                # (保存は1件ごとの条件付き insert で、途中の状態は無い)。件数は summary に
-                # 残し、evaluation_handler が run の最後に例外へ戻す(Errors alarm を保つ)。
-                # ★ 株価の取得の失敗(provider の障害)は受け止めず、今までどおり run から外へ
-                # 伝える(Issue #59 Phase B2 の契約。「データ無し」へ潰さない・障害中に推奨ごとに
-                # provider を叩き続けない)。受け止めるのは、それ以外の推奨1件に固有の例外だけ。
-                try:
-                    self._evaluate_pending_work(work, recommendation, now, index, market_data, acc)
-                except _MarketDataFetchError as failure:
-                    raise failure.original from None
-                except Exception as exc:  # noqa: BLE001 - 1件の失敗で残りの評価を止めない
-                    acc.unexpected_failures += 1
-                    # 推奨の識別子(uuid。銘柄コードを含まない)と例外の型名だけを出す。
-                    # 例外の本文は出さない(銘柄・金額を含みうるため)。
-                    logger.warning(
-                        "evaluation failed for one recommendation; continuing "
-                        "recommendation_id=%s exception=%s",
-                        recommendation.recommendation_id,
-                        type(exc).__name__,
-                    )
-                processed += 1
-                if processed % _PROGRESS_LOG_INTERVAL == 0:
-                    logger.info(
-                        "evaluation progress: processed=%d/%d evaluated=%d skipped=%d "
-                        "provider_calls=%d elapsed_ms=%d",
-                        processed,
-                        len(pending),
-                        len(acc.evaluated),
-                        len(acc.skipped),
-                        market_data.provider_call_count,
-                        int((time.monotonic() - started_at) * 1000),
-                    )
-            if budget_exhausted:
-                break
+        except _MarketDataFetchError as failure:
+            # Issue #59 Phase B2 の契約: 株価の取得の失敗は、元の例外のまま run から外へ伝える。
+            raise failure.original from None
 
         summary = EvaluationRunSummary(
             due_count=due_count,
@@ -654,6 +696,199 @@ class RecommendationEvaluationService:
             summary=summary,
             unexpected_failure_count=acc.unexpected_failures,
             invalid_base_price_count=acc.invalid_base_prices,
+        )
+
+    def _evaluate_pending_list(
+        self,
+        pending: Sequence[_PendingWork],
+        now: dt.datetime,
+        index: CompletedHorizonIndex,
+        market_data: RunScopedMarketDataCache,
+        acc: _RunAccumulator,
+        budget: TimeBudget,
+        started_at: float,
+        repository: RecommendationRepository | _StockGuardedRepository | None = None,
+    ) -> tuple[int, bool]:
+        """予算の許す範囲で `pending` を順に評価する。戻り値: (missing, budget_exhausted)。
+
+        Issue #53: SERIAL の run と、銘柄の単位の評価(FANOUT の worker)の両方が使う
+        (評価の内容を 2 か所に書かない)。株価の取得の失敗は `_MarketDataFetchError` のまま外へ
+        出す(包みを外すのは呼び出し側)。
+        """
+        missing = 0
+        processed = 0
+        budget_exhausted = False
+        reader = repository or self._recommendations
+
+        for chunk in _chunked(pending, _FETCH_CHUNK_SIZE):
+            if budget.exhausted():
+                budget_exhausted = True
+                break
+            recommendations = reader.get_many([work.recommendation_id for work in chunk])
+            for work in chunk:
+                # 予算判定はRecommendation単位で行う。開始した1件は
+                # 全horizonを終えてから次の判定へ進む(中途半端な状態で切らない)。
+                if budget.exhausted():
+                    budget_exhausted = True
+                    break
+                recommendation = recommendations.get(work.recommendation_id)
+                if recommendation is None:
+                    # Phase 1とPhase 2の間に削除された等。取得失敗と区別して記録する。
+                    missing += 1
+                    continue
+                # Issue #26: 推奨1件の予期しない例外で run 全体を止めない(以前は、古い順に
+                # 処理する先頭の1件が毎回例外を出し、その後ろの推奨が毎日評価されなかった)。
+                # 例外の前に保存できたホライズンは保存済みのまま残り、残りは翌日に再試行される
+                # (保存は1件ごとの条件付き insert で、途中の状態は無い)。件数は summary に
+                # 残し、evaluation_handler が run の最後に例外へ戻す(Errors alarm を保つ)。
+                # ★ 株価の取得の失敗(provider の障害)は受け止めず、今までどおり外へ
+                # 伝える(Issue #59 Phase B2 の契約。「データ無し」へ潰さない・障害中に推奨ごとに
+                # provider を叩き続けない)。受け止めるのは、それ以外の推奨1件に固有の例外だけ。
+                try:
+                    self._evaluate_pending_work(work, recommendation, now, index, market_data, acc)
+                except _MarketDataFetchError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 1件の失敗で残りの評価を止めない
+                    acc.unexpected_failures += 1
+                    # 推奨の識別子(uuid。銘柄コードを含まない)と例外の型名だけを出す。
+                    # 例外の本文は出さない(銘柄・金額を含みうるため)。
+                    logger.warning(
+                        "evaluation failed for one recommendation; continuing "
+                        "recommendation_id=%s exception=%s",
+                        recommendation.recommendation_id,
+                        type(exc).__name__,
+                    )
+                processed += 1
+                if processed % _PROGRESS_LOG_INTERVAL == 0:
+                    logger.info(
+                        "evaluation progress: processed=%d/%d evaluated=%d skipped=%d "
+                        "provider_calls=%d elapsed_ms=%d",
+                        processed,
+                        len(pending),
+                        len(acc.evaluated),
+                        len(acc.skipped),
+                        market_data.provider_call_count,
+                        int((time.monotonic() - started_at) * 1000),
+                    )
+            if budget_exhausted:
+                break
+        return missing, budget_exhausted
+
+    def _due_pending_work_for_entries(
+        self,
+        entries: Sequence[StockEvaluationEntry],
+        today_jst: dt.date,
+        calendar_horizon_days: int,
+    ) -> list[_PendingWork]:
+        """Issue #53: メッセージの組のうち、今日までに期日が来た組だけを残す(起点の古い順)。
+
+        判定は SERIAL の INDEXED と同じ計算(`_due_business_horizons_at` と暦日の期日 ≦ 今日)。
+        worker の評価と、dispatcher の「配った時点の期日の来た組の数」(C1)の両方が使う。
+        """
+        pending: list[_PendingWork] = []
+        for entry in entries:
+            business: list[tuple[int, dt.date]] = []
+            wanted = set(entry.business_horizons)
+            if wanted:
+                for horizon, evaluation_date in self._due_business_horizons_at(
+                    entry.recommended_at, entry.recommendation_type, today_jst
+                ):
+                    if horizon in wanted:
+                        business.append((horizon, evaluation_date))
+            calendar_horizon: tuple[int, dt.date] | None = None
+            if calendar_horizon_days in entry.calendar_horizons:
+                target = calendar_evaluation_date(entry.recommended_at, calendar_horizon_days)
+                if target <= today_jst:
+                    calendar_horizon = (calendar_horizon_days, target)
+            if business or calendar_horizon is not None:
+                pending.append(
+                    _PendingWork(
+                        recommendation_id=entry.recommendation_id,
+                        recommended_at=entry.recommended_at,
+                        business_horizons=tuple(business),
+                        calendar_horizon=calendar_horizon,
+                    )
+                )
+        pending.sort(key=lambda work: (work.recommended_at, work.recommendation_id))
+        return pending
+
+    def count_due_pairs(
+        self,
+        entries: Sequence[StockEvaluationEntry],
+        now: dt.datetime,
+        *,
+        calendar_horizon_days: int,
+    ) -> tuple[int, int]:
+        """Issue #53: 期日の来た組の数と推奨の数を返す(株価を取得しない・何も書かない)。
+
+        dispatcher が配る時点で数え、run の pending_count の元にする(SERIAL の「開始の時点で
+        期日が来ていた未評価の組の数」と同じ意味。終わらなかったメッセージの組も含めるため)。
+        """
+        require_timezone_aware(now)
+        pending = self._due_pending_work_for_entries(
+            entries, evaluation_date_jst(now), calendar_horizon_days
+        )
+        return _pending_pair_count(pending), len(pending)
+
+    def evaluate_stock_entries(
+        self,
+        stock_code: str,
+        entries: Sequence[StockEvaluationEntry],
+        now: dt.datetime,
+        *,
+        calendar_horizon_days: int,
+        budget: TimeBudget | None = None,
+    ) -> StockEvaluationOutcome:
+        """Issue #53: 1 銘柄のメッセージの組を評価する(FANOUT の worker の入口)。
+
+        * 評価してよいかの判定は、SERIAL の INDEXED と同じ計算で改めて行う
+          (`_due_business_horizons_at` と暦日の期日 ≦ 今日)。メッセージの組は候補にすぎない。
+        * 推奨は**起点の古い順**に評価する。run の単位の株価の cache は「最初の要求の起点から
+          今日まで」を 1 回で取るので、この銘柄の取得は 1 回、ベンチマークも 1 回で済む。
+        * 評価・保存・済みの印は SERIAL と同じ部品(`_evaluate_pending_work`)で行う。
+        * 株価の取得の失敗は `MarketDataFetchFailedError` で外へ出す(分類は呼び出し側)。
+        * `stock_code` は照合にだけ使う(推奨の銘柄と違えば、その推奨は評価せず missing に数える)。
+        """
+        require_timezone_aware(now)
+        started_at = time.monotonic()
+        today_jst = evaluation_date_jst(now)
+        pending = self._due_pending_work_for_entries(entries, today_jst, calendar_horizon_days)
+        due_pairs = _pending_pair_count(pending)
+
+        market_data = RunScopedMarketDataCache(self._market_data, upper_bound=today_jst)
+        acc = _RunAccumulator()
+        guarded = _StockGuardedRepository(self._recommendations, stock_code)
+        try:
+            missing, budget_exhausted = self._evaluate_pending_list(
+                pending,
+                now,
+                CompletedHorizonIndex(),
+                market_data,
+                acc,
+                budget or TimeBudget(),
+                started_at,
+                repository=guarded,
+            )
+        except _MarketDataFetchError as failure:
+            raise MarketDataFetchFailedError(failure.original) from None
+        return StockEvaluationOutcome(
+            due_pairs=due_pairs,
+            recommendations=len(pending),
+            recommendations_scanned=guarded.fetched,
+            evaluated=len(acc.evaluated),
+            business_evaluated=acc.business_evaluated,
+            calendar_evaluated=acc.calendar_evaluated,
+            skipped=len(acc.skipped),
+            business_skipped=acc.business_skipped,
+            calendar_skipped=acc.calendar_skipped,
+            concurrent_conflicts=acc.concurrent_conflicts,
+            aggregate_commit_failures=acc.aggregate_commit_failures,
+            unexpected_failures=acc.unexpected_failures,
+            invalid_base_prices=acc.invalid_base_prices,
+            missing=missing,  # 銘柄の違う推奨は、除かれた時点で missing に入っている
+            provider_calls=market_data.provider_call_count,
+            schedule_mark_failures=acc.schedule_mark_failures,
+            budget_exhausted=budget_exhausted,
         )
 
     def _collect_pending_work(
