@@ -370,3 +370,49 @@ def test_the_write_failure_alarm_notifies_on_the_first_failure() -> None:
     assert props["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
     assert props["TreatMissingData"] == "notBreaching"
     assert props["AlarmActions"] == [{"Ref": "IncidentNotificationTopic"}]
+
+
+# --- 5. 本番の既定と、予定の表への権限の集合(REVIEWER の C2・O1) ---------------------
+
+
+def test_template_defaults_keep_todays_behaviour() -> None:
+    """C2: 既定のままの deploy では、予定の行を書かず、全件の読取のまま(今と同じ動き)。"""
+    parameters = _template()["Parameters"]
+    assert parameters["EvaluationScheduleWriteEnabled"]["Default"] == "false"
+    assert parameters["EvaluationSelectionMode"]["Default"] == "FULL_SCAN"
+
+
+#: 予定の表への Action の集合(関数ごと。完全一致)。書く側は行を作るだけ、評価の側は
+#: 未評価の行の Query・数の行の GetItem・済みの印の UpdateItem だけ(Scan・PutItem・
+#: DeleteItem は持たない)。最小権限(CLAUDE.md 3 節)を後から崩す変更を検知する。
+_EXPECTED_SCHEDULE_ACTIONS = {
+    **{name: {"dynamodb:PutItem"} for name in _EXPECTED_WRITER_FUNCTIONS},
+    "EvaluationFunction": {"dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem"},
+}
+
+
+def _schedule_actions(props: dict[str, Any]) -> set[str]:
+    actions: set[str] = set()
+    for policy in props.get("Policies", []) or []:
+        if not isinstance(policy, dict):
+            continue
+        for key, value in policy.items():
+            if key != "Statement":
+                # SAM の policy template(DynamoDBCrudPolicy 等)で予定の表を渡す経路も塞ぐ。
+                assert "EvaluationScheduleTable" not in str(value), key
+        for statement in policy.get("Statement", []) or []:
+            if "EvaluationScheduleTable" not in str(statement.get("Resource")):
+                continue
+            listed = statement.get("Action")
+            actions |= {listed} if isinstance(listed, str) else set(listed or [])
+    return actions
+
+
+def test_schedule_table_actions_are_exactly_the_minimum_per_function() -> None:
+    """O1: 予定の表への Action の集合を、関数ごとに完全一致で固定する。"""
+    granted = {
+        name: actions
+        for name, props in _functions().items()
+        if (actions := _schedule_actions(props))
+    }
+    assert granted == _EXPECTED_SCHEDULE_ACTIONS

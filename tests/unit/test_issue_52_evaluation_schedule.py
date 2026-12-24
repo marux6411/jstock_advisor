@@ -583,6 +583,66 @@ def test_indexed_counts_match_a_full_scan_of_the_same_state_after_a_run(
     assert _evaluated_pairs(second) == []
 
 
+def test_indexed_reads_neither_table_in_full(config: AppConfig, calendar: BusinessCalendar) -> None:
+    """合格基準 1(REVIEWER の C1): INDEXED では、推奨の全件の走査と評価済みの索引の読込が 0 回。
+
+    比べのために、FULL_SCAN では同じ double でそれぞれ 1 回であることも確かめる
+    (double が数えていない、の空振りを防ぐ)。
+    """
+    full_service, full_evaluations = _setup(
+        config, calendar, mode=SelectionMode.FULL_SCAN, schedule=None
+    )
+    _run(full_service, config)
+    assert full_service._recommendations.iter_all_calls == 1  # type: ignore[attr-defined]
+    assert full_evaluations.index_load_calls == 1
+
+    schedule = _backfilled_schedule(config, calendar)
+    service, evaluations = _setup(config, calendar, mode=SelectionMode.INDEXED, schedule=schedule)
+    outcome = _run(service, config)
+
+    assert _evaluated_pairs(outcome)  # 評価はしている(空振りでない)
+    assert service._recommendations.iter_all_calls == 0  # type: ignore[attr-defined]
+    assert evaluations.index_load_calls == 0
+
+
+def test_already_saved_pairs_are_marked_completed_on_both_axes(
+    config: AppConfig, calendar: BusinessCalendar, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REVIEWER の C3: 評価の結果が既にある組(insert_if_absent が False)を、営業日・暦日の
+    両方の軸で済みにする。
+
+    済みの印だけが失敗して残った組は、INDEXED では翌日にもう一度読まれる。そのときは評価を
+    保存し直さず(insert_if_absent が False)、予定の行だけを済みにして回復する(設計の約束)。
+    """
+    schedule = _backfilled_schedule(config, calendar)
+    service, _evaluations = _setup(config, calendar, mode=SelectionMode.INDEXED, schedule=schedule)
+
+    # 1 回目: 評価は保存されるが、済みの印だけが失敗する。
+    def _mark_down(schedule_id: str, now: dt.datetime) -> bool:
+        raise ConnectionError("network")
+
+    monkeypatch.setattr(schedule, "mark_completed", _mark_down)
+    first = _run(service, config)
+    monkeypatch.undo()
+    saved = _evaluated_pairs(first)
+    business = {build_schedule_id(rid, "business", h) for rid, h, _c in saved if h is not None}
+    calendar_ids = {build_schedule_id(rid, "calendar", c) for rid, _h, c in saved if c is not None}
+    assert business and calendar_ids  # 両方の軸がある(空振りでない)
+    pending_before = {e.schedule_id for e in schedule.iter_pending()}
+    assert business | calendar_ids <= pending_before  # 済みにできずに残った
+    completed_before = schedule.get_completed_count()
+
+    # 2 回目: 同じ組を読み、評価は保存し直さず、予定の行だけを済みにする。
+    second = _run(service, config)
+
+    assert _evaluated_pairs(second) == []
+    assert second.summary.schedule_mark_failed_count == 0
+    pending_after = {e.schedule_id for e in schedule.iter_pending()}
+    assert not business & pending_after
+    assert not calendar_ids & pending_after
+    assert schedule.get_completed_count() == completed_before + len(business) + len(calendar_ids)
+
+
 def test_shadow_reports_no_difference_after_backfill(
     config: AppConfig, calendar: BusinessCalendar
 ) -> None:
