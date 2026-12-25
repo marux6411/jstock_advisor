@@ -62,8 +62,10 @@ from jstock_advisor.domain.notification.incident_github_issue_message import (
     resolve_incident_failure_stage,
 )
 from jstock_advisor.domain.notification.incident_message import (
+    IncidentJob,
     IncidentNotice,
     build_incident_message,
+    resolve_alarm_incident_job,
     resolve_incident_content,
     resolve_incident_job,
 )
@@ -249,6 +251,18 @@ def _normalize(message: dict[str, Any], now: dt.datetime) -> IncidentSignal:
     return _normalize_alarm_message(message, now)
 
 
+def _resolve_notice_job(signal: IncidentSignal) -> IncidentJob:
+    """本文の「対象」の名称を決める(Issue #60)。fingerprint の入力(`signal.job_name`)は変えない。
+
+    Alarm 由来の signal(`source` = `_ALARM_METRIC_NAMESPACE_STAGE`)だけ、対象の Dimension で
+    引けなかったときに Alarm の名前(`error_message` = AlarmName)からも引く。Internal payload
+    (reconciler 等)の経路は、従来どおり `job_name` だけで引く。
+    """
+    if signal.source == _ALARM_METRIC_NAMESPACE_STAGE:
+        return resolve_alarm_incident_job(signal.job_name, signal.error_message)
+    return resolve_incident_job(signal.job_name)
+
+
 def _build_fingerprint_input(signal: IncidentSignal) -> IncidentFingerprintInput:
     return IncidentFingerprintInput(
         environment=_ENVIRONMENT,
@@ -368,7 +382,7 @@ def _send_line(
     # 以前は件数が無ければ累計の回数を件数へ入れていたため、利用者は失敗の件数と読んだ。
     # どちらを本文に出すかは build_incident_message() が決める(HANDLED だけ件数を出す)。
     notice = IncidentNotice(
-        job=resolve_incident_job(signal.job_name),
+        job=_resolve_notice_job(signal),
         occurred_at=occurred_at,
         failure_count=signal.failure_count,
         occurrence_count=occurrence_count,
@@ -431,7 +445,7 @@ def _attempt_github_issue(
     require_timezone_aware(occurred_at)
     failure_count = signal.failure_count if signal.failure_count is not None else occurrence_count
     notice = IncidentIssueNotice(
-        job=resolve_incident_job(signal.job_name),
+        job=_resolve_notice_job(signal),
         occurred_at=occurred_at,
         fingerprint=fingerprint,
         occurrence_count=occurrence_count,

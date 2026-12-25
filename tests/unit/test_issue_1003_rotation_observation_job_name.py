@@ -78,10 +78,19 @@ _AT = dt.datetime(2026, 10, 19, 0, 3, tzinfo=dt.UTC)  # 09:03 JST
 # =================================================================================================
 
 
+#: #1003 の後に別の Issue が意図して足した member(既存の member は変えていない)。明示的に列挙する
+_ADDED_AFTER_1003_JOBS = {
+    # Issue #60: 対象の Dimension を持たない Alarm の通知の対象名(USER 確定)
+    "EVALUATION_SCHEDULE": "評価の予定の記録",
+    "ALLOCATION_SHADOW": "資金配分の試験計算",
+}
+
+
 def test_t1_exactly_one_member_is_added_and_no_existing_one_is_rewritten() -> None:
     now = {job.name: job.value for job in IncidentJob}
     assert {k: v for k, v in now.items() if k in _BEFORE_JOBS} == _BEFORE_JOBS
-    assert set(now) - set(_BEFORE_JOBS) == {"ROTATION_OBSERVATION"}
+    assert {k: now[k] for k in _ADDED_AFTER_1003_JOBS} == _ADDED_AFTER_1003_JOBS
+    assert set(now) - set(_BEFORE_JOBS) - set(_ADDED_AFTER_1003_JOBS) == {"ROTATION_OBSERVATION"}
     assert now["ROTATION_OBSERVATION"] == _NEW_NAME
     assert set(_BEFORE_JOBS) <= set(now)  # 既存を消していない
 

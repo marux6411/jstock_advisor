@@ -6,7 +6,8 @@
 
   T1 主の行列の名前は『過去の推奨の評価』(IncidentJob.EVALUATION)へ引かれる
   T2 template の全 Alarm(AlarmActions が異常の通知の topic)の対象が OTHER 以外へ引かれる。
-     対象の Dimension を持たない Alarm は、明示の一覧で今の値(OTHER)を固定する(#60 で扱う)
+     対象の Dimension を持たない Alarm は、明示の一覧で固定する。#60 で、その 3 本は Alarm の
+     名前から名称を決めるようにした(tests/unit/test_issue_60_alarm_name_job.py)
   T3 T2 の集め方の Dimension の順が handler と同じである
   T4 LINE の本文と起票の題・本文の「対象」が『過去の推奨の評価』になり、内部名が出ない
 
@@ -44,9 +45,9 @@ _TOPIC_REF = {"Fn::Ref": "IncidentNotificationTopic"}
 _SUB_PREFIX = "${AWS::StackName}-"
 _AT = dt.datetime(2026, 12, 24, 0, 3, tzinfo=dt.UTC)  # 09:03 JST
 
-# 対象の Dimension(FunctionName / QueueName)を持たない Alarm。handler は対象を "unknown" とし、
-# 『その他の処理』へ落ちる。直し方(handler で対象を決める)と名称は #60 で扱う。#59 では今の値を
-# 固定するだけにする(知らない Alarm が Dimension 無しで増えたら、一覧の一致で落ちる)。
+# 対象の Dimension(FunctionName / QueueName)を持たない Alarm。handler は対象を "unknown" とする。
+# #60 で、本文の「対象」は Alarm の名前の対応表から決めるようにした(fingerprint は変えない)。
+# 知らない Alarm が Dimension 無しで増えたら、一覧の一致で落ちる。
 _ALARMS_WITHOUT_TARGET_DIMENSION = frozenset(
     {
         "EvaluationScheduleWriteFailureAlarm",  # #52
@@ -150,11 +151,17 @@ def test_t2_alarms_without_a_target_dimension_are_exactly_the_known_ones() -> No
     assert without_target == _ALARMS_WITHOUT_TARGET_DIMENSION
 
 
-def test_t2_alarms_without_a_target_dimension_still_fall_back_to_other() -> None:
-    """今の値(OTHER)を固定する。#60 で決め方を変えたら、ここを直す。"""
+def test_t2_alarms_without_a_target_dimension_are_named_by_the_alarm_name() -> None:
+    """#60: 対象は "unknown" のまま(fingerprint の入力)で、名称は Alarm の名前から決まる。"""
     target = handler_module._extract_alarm_target({"Trigger": {"Dimensions": []}})
     assert target == "unknown"
     assert resolve_incident_job(target) is IncidentJob.OTHER
+    resources = _load_resources()
+    for logical_id in _ALARMS_WITHOUT_TARGET_DIMENSION:
+        alarm_name = resources[logical_id]["Properties"]["AlarmName"]["Fn::Sub"]
+        name = incident_message._STACK_PREFIX + alarm_name.removeprefix(_SUB_PREFIX)
+        job = incident_message.resolve_alarm_incident_job(target, name)
+        assert job not in (IncidentJob.OTHER, IncidentJob.EVALUATION), logical_id
 
 
 def test_t2_the_check_catches_an_alarm_pointed_at_an_unmapped_function() -> None:

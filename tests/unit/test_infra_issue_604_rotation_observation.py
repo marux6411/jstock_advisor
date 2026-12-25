@@ -436,4 +436,5 @@ def test_the_alarm_notice_is_named_after_the_rotation_observation() -> None:
     # 接頭辞が違う名前は部分一致で引かない(従来どおり汎用へ落ちる)
     assert resolve_incident_job("jstock-rotation-observation") is IncidentJob.OTHER
     assert [j.value for j in IncidentJob].count("その他の処理") == 1
-    assert len(list(IncidentJob)) == 14  # 13 + ROTATION_OBSERVATION(USER 確定の 1 件)
+    # 13 + ROTATION_OBSERVATION(USER 確定の 1 件)+ #60 の 2 件(USER 確定)
+    assert len(list(IncidentJob)) == 16

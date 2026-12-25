@@ -60,6 +60,10 @@ _REVIEWED_JOB_LABELS = {
     # Issue #1003: 資金入替の観測 P の Errors Alarm の通知の対象名。表示名は USER 確定
     # (#122 …6214116489)。語彙の追加 1 件(既存 13 件の書き換えは無い)
     "ROTATION_OBSERVATION": "資金入替の観測",
+    # Issue #60: 対象の Dimension を持たない Alarm の通知の対象名。表示名は USER 確定
+    # (#60 issuecomment-8058171937。3 本とも新しい名前で、鍵の 2 本は同じ名前)。語彙の追加 2 件
+    "EVALUATION_SCHEDULE": "評価の予定の記録",
+    "ALLOCATION_SHADOW": "資金配分の試験計算",
     "OTHER": "その他の処理",
 }
 
