@@ -79,6 +79,13 @@ class IncidentJob(StrEnum):
     # USER 確定(#122 …6214116489。『通知名称を「資金入替の観測」に変更。通知の発火条件、重要度、
     # 通知先は変更しない』)。それまでは対応表に無く『その他の処理』へ落ちていた。
     ROTATION_OBSERVATION = "資金入替の観測"
+    # Issue #60: 対象の Dimension を持たない Alarm の通知の対象名(USER 確定。3 本とも新しい名前)。
+    # 評価の予定の書き込みの失敗(Issue #52)。書いているのは日中のバッチなので、夕方の
+    # 「過去の推奨の評価」そのものの異常と区別する。
+    EVALUATION_SCHEDULE = "評価の予定の記録"
+    # 資金配分の試験計算(Shadow)の鍵の設定の不備・鍵の異常の 2 本(同じ名前)。買い候補の
+    # 判定そのものは止まっていないことを、名前で区別する。
+    ALLOCATION_SHADOW = "資金配分の試験計算"
     OTHER = "その他の処理"  # 対応表に無い名前の落ち先(内部名を出さない)
 
 
@@ -151,6 +158,31 @@ def resolve_incident_job(internal_name: object) -> IncidentJob:
     if name in _INTERNAL_NAME_TO_JOB:
         return _INTERNAL_NAME_TO_JOB[name]
     return _QUEUE_NAME_TO_JOB.get(name, IncidentJob.OTHER)
+
+
+# Issue #60: 対象の Dimension(関数名・キュー名)を持たない Alarm の、Alarm の名前(スタック名の
+# 前置を除いたもの)→ 利用者向けの名称。Dimension で引けた job が先で、引けなかったときだけ見る。
+# 網羅性は tests/unit/test_issue_60_alarm_name_job.py が infra/template.yaml と突き合わせる
+# (Dimension の無い Alarm が増えたら、ここへ足すまでテストが赤になる)。
+_ALARM_NAME_TO_JOB: dict[str, IncidentJob] = {
+    "evaluation-schedule-write-failure": IncidentJob.EVALUATION_SCHEDULE,
+    "allocation-shadow-key-config-issue": IncidentJob.ALLOCATION_SHADOW,
+    "allocation-shadow-key-anomaly": IncidentJob.ALLOCATION_SHADOW,
+}
+
+
+def resolve_alarm_incident_job(target_name: object, alarm_name: object) -> IncidentJob:
+    """Alarm 由来の異常の対象を、利用者向けの名称(列挙)へ引く(Issue #60)。
+
+    まず Alarm の対象(関数名・キュー名。`resolve_incident_job`)で引く。引けずに
+    `IncidentJob.OTHER` になったときだけ、Alarm の名前の対応表(`_ALARM_NAME_TO_JOB`)を見る。
+    対応表に無い名前・文字列でない値は OTHER のまま(例外にしない)。**入力の文字列は返り値へ
+    残らない**。この関数は名称を決めるだけで、fingerprint の入力(signal の job_name)は変えない。
+    """
+    job = resolve_incident_job(target_name)
+    if job is not IncidentJob.OTHER or not isinstance(alarm_name, str):
+        return job
+    return _ALARM_NAME_TO_JOB.get(alarm_name.removeprefix(_STACK_PREFIX), IncidentJob.OTHER)
 
 
 class IncidentContent(StrEnum):
